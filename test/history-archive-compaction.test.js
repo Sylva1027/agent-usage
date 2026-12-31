@@ -32,7 +32,24 @@ function assertNoColdCopy(work) {
   assert.equal(work.rebuilt, false);
 }
 
-test("compaction preserves existing facts, exact all-summary checkpoints and quota rowids; rollback retains later writes", async (t) => {
+// A successful replacement requires a Windows file lease. All hosts also
+// exercise the verified copy, interrupted publication and refusal paths.
+const nativeSwitch = {skip: process.platform !== "win32" && "requires native archive leases"};
+test("without native leases compaction leaves the live registry and every source readable", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const f = await makeCompactionFixture(t);
+  const expected = clean(await f.read());
+  const before = registry(f.store);
+  const facts = projection(f.store);
+  await assert.rejects(compactRegisteredHistory(f.store, f.directory), { code: "HISTORY_BACKUP_LEASE_REQUIRED" });
+  assert.deepEqual(registry(f.store), before);
+  assert.deepEqual(projection(f.store), facts);
+  await f.reopen();
+  assert.deepEqual(clean(await f.read()), expected);
+});
+
+test("compaction preserves existing facts, exact all-summary checkpoints and quota rowids; rollback retains later writes", nativeSwitch, async (t) => {
   const f = await makeCompactionFixture(t);
   f.reviseCold(3);
   const before = clean(await f.read());
@@ -114,7 +131,7 @@ test("compaction preserves existing facts, exact all-summary checkpoints and quo
   assertNoColdCopy(f.store.lastHistoryQueryWork.projection);
 });
 
-test("saved mappings resume after errors before and after the primary commit without rebuilding cold facts", async (t) => {
+test("saved mappings resume after errors before and after the primary commit without rebuilding cold facts", nativeSwitch, async (t) => {
   for (const afterCommit of [false, true])
     await t.test(afterCommit ? "after commit" : "before commit", async (child) => {
       const f = await makeCompactionFixture(child);
@@ -143,7 +160,7 @@ test("saved mappings resume after errors before and after the primary commit wit
     });
 });
 
-test("maintenance guards reject external unrelated writes and appends without overwriting either", async (t) => {
+test("maintenance guards reject external unrelated writes and appends without overwriting either", nativeSwitch, async (t) => {
   const f = await makeCompactionFixture(t);
   await f.read();
   const mapping = await f.prepareMapping();
@@ -172,7 +189,7 @@ test("maintenance guards reject external unrelated writes and appends without ov
   assert.equal((await f.read()).summary.eventCount, 7);
 });
 
-test("tampered package bytes, stale manifests and mappings for another database are rejected atomically", async (t) => {
+test("tampered package bytes, stale manifests and mappings for another database are rejected atomically", nativeSwitch, async (t) => {
   const f = await makeCompactionFixture(t);
   const expected = clean(await f.read());
   const mapping = await f.prepareMapping();

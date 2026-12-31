@@ -845,6 +845,11 @@ test("Hermes imported after a different source was archived remains readable and
       restored.close();
     }
     const compactDir = path.join(input.root, "compact");
+    if (process.platform !== "win32") {
+      await assert.rejects(compactRegisteredHistory(store, compactDir), { code: "HISTORY_BACKUP_LEASE_REQUIRED" });
+      assert.equal((await store.publishedHistoryUsageEvents()).reduce((sum, event) => sum + event.total.total, 0), 365);
+      return;
+    }
     const result = await compactRegisteredHistory(store, compactDir);
     assert.equal(result.switched, 1);
     assert.equal(
