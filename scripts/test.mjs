@@ -22,7 +22,8 @@ try {
   const env = {
     ...process.env,
     HOME: root,
-    USERPROFILE: root,
+    // Edge resolves its install paths through the runner's actual Windows profile.
+    USERPROFILE: process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" ? process.env.USERPROFILE : root,
     LOCALAPPDATA: local,
     TEMP: root,
     TMP: root,

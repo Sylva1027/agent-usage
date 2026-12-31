@@ -40,9 +40,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Test source and native NTFS change tracking
+        shell: pwsh
         env:
           AGENT_USAGE_TEST_USN: "1"
-        run: npm.cmd test
+        run: |
+          if (Test-Path V:\) { throw 'The fixture volume letter is occupied' }
+          # An unrelated hard-link change anywhere on the same NTFS volume invalidates a quiet cut.
+          $image = Join-Path $env:RUNNER_TEMP "native-fixtures.vhdx"
+          $script = Join-Path $env:RUNNER_TEMP "native-fixtures.diskpart"
+          @(
+            "create vdisk file=`"$image`" maximum=2048 type=expandable"
+            "select vdisk file=`"$image`""
+            "attach vdisk"
+            "create partition primary"
+            "format fs=ntfs quick label=NativeFixtures"
+            "assign letter=V"
+          ) | Set-Content -LiteralPath $script -Encoding ascii
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          fsutil usn createjournal m=33554432 a=4194304 V:
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP = 'V:\Temp'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path "$env:TEMP" -Force | Out-Null
+          $env:LOCALAPPDATA = 'V:\'
+          node scripts/test.mjs --test-concurrency=1
       - run: npm.cmd run native:check
 
   posix:
