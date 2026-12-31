@@ -1,5 +1,5 @@
 import { createUsageServer as createServerCore } from "./server-core.js";
-import { createUsageExecutor } from "./usage-executor-lite.js";
+import { createUsageExecutor } from "./usage-executor.js";
 import { liteStorageOptions, prepareLiteProfile } from "./lite-storage.js";
 import { UsageSummaryCache, summaryCacheKey } from "./usage-summary-cache-lite.js";
 import { buildUsageReport } from "./usage-sources.js";

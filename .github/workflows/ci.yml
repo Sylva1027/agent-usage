@@ -1,0 +1,119 @@
+name: Agent Usage CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  TZ: Asia/Shanghai
+  NODE_VERSION: '26.13.0'
+
+jobs:
+  windows:
+    name: Windows • build, test and accept the ZIP
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-windows
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm.cmd run native:build
+      - run: npm.cmd run native:check
+      - run: npm.cmd run package:release
+      - run: npm.cmd run package:check -- --browser
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-windows
+          path: |
+            output/releases/*.zip
+            output/releases/release-manifest.json
+            output/releases/acceptance-browser.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test source and native NTFS change tracking
+        env:
+          AGENT_USAGE_TEST_USN: "1"
+        run: npm.cmd test
+      - run: npm.cmd run native:check
+
+  posix:
+    name: ${{ matrix.os }} • verify the Windows ZIP
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y libarchive-tools
+      - uses: ./.github/actions/setup-chromium
+      - uses: actions/download-artifact@v8
+        with:
+          name: agent-windows
+          path: output/releases
+      - run: npm run package:check -- --browser
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-${{ matrix.os }}
+          path: output/releases/acceptance-browser.json
+          if-no-files-found: error
+          retention-days: 7
+      - run: npm test
+
+  verify:
+    name: Match all three receipts and run the packaged profile
+    needs: posix
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm.cmd ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - uses: actions/download-artifact@v8
+        with:
+          name: agent-windows
+          path: output/candidate/lite
+      - uses: actions/download-artifact@v8
+        with:
+          name: agent-ubuntu-24.04
+          path: output/candidate/ubuntu-24.04
+      - uses: actions/download-artifact@v8
+        with:
+          name: agent-macos-15
+          path: output/candidate/macos-15
+      - run: node scripts/lite/check-candidate.mjs output/candidate
+      - run: node scripts/lite/stability.mjs --smoke --candidate=output/candidate --output=output/candidate/smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-usage-candidate-${{ github.sha }}
+          compression-level: 0
+          path: |
+            output/candidate/lite/*.zip
+            output/candidate/lite/release-manifest.json
+            output/candidate/*/acceptance-browser.json
+            output/candidate/smoke/receipt.json
+          if-no-files-found: error
+          retention-days: 14

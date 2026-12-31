@@ -185,7 +185,7 @@ export function codexReceiptLedger(fileId, saved = null, cache = null) {
       const water = vector(b.thread_token_usage);
       if (origin && !origin.thread) {
         origin.thread = offsetOf(water, thread);
-        if (!origin.thread || !origin.thread[0]) return reject("origin");
+        if (!origin.thread?.[0]) return reject("origin");
       }
       if (
         !thread.every(amount) ||

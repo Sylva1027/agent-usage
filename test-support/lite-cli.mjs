@@ -44,7 +44,7 @@ export async function withLiteCli(fixture, run, { cwd = project, command = "run"
   env.PORT = String(probe.address().port);
   await new Promise((resolve, reject) => probe.close((error) => (error ? reject(error) : resolve())));
   const started = performance.now();
-  const child = spawn(process.execPath, ["src/cli-lite.js", command, "--home-dir", fixture.root], {
+  const child = spawn(process.execPath, ["src/cli.js", command, "--home-dir", fixture.root], {
     cwd,
     env,
     windowsHide: true,

@@ -42,8 +42,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   assert.equal(process.argv.length, 3, "Usage: node scripts/lite/check-candidate.mjs <directory>");
   const load = async (dir, file) => readFile(path.join(process.argv[2], dir, file));
   const manifest = JSON.parse(await load("lite", "release-manifest.json"));
-  validateManifest(manifest, "lite");
-  const variant = manifest.variants.lite;
+  const variant = validateManifest(manifest);
   assert.equal(sha256(await load("lite", variant.filename)), variant.sha256);
   const receipts = {};
   for (const folder of Object.keys(platforms))

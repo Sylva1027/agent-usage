@@ -2,18 +2,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { validatePricingCatalog } from "./pricing-catalog-format.js";
 import { validateServiceTierEvidenceSnapshot } from "./service-tier-evidence-format.js";
 
 export const HISTORY_BACKUP_FORMAT_VERSION = 3;
-const require = createRequire(import.meta.url);
 
-const { version: PROGRAM_VERSION, edition: PACKAGE_EDITION } = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-);
+const { version: PROGRAM_VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 const CORE_TABLES_19 = Object.freeze(["store_meta", "source_files", "events", "rate_limit_observations"]);
 
@@ -423,17 +419,11 @@ function explicitPricingCatalog(value) {
 
 /** Explicit catalogs (including null) override the default when transferring existing packages. */
 export function captureHistoryBackupInputs(options = {}) {
-  const lite = PACKAGE_EDITION === "lite" || options.edition === "lite";
   let pricingCatalog = null;
   if (options.pricingCatalog != null) pricingCatalog = explicitPricingCatalog(options.pricingCatalog);
-  else if (options.pricingCatalog === undefined && !lite) pricingCatalog = require("./pricing.js").getPricingCatalog();
-  let serviceTierSnapshot = options.serviceTierSnapshot;
-  if (serviceTierSnapshot === undefined) {
-    serviceTierSnapshot =
-      options.serviceTierEvidence == null
-        ? null
-        : require("./service-tier-evidence.js").serviceTierEvidenceSnapshot(options.serviceTierEvidence);
-  }
+  if (options.achievementDatabaseFile !== undefined)
+    throw new TypeError("A live achievement database cannot be attached to this backup");
+  const serviceTierSnapshot = options.serviceTierSnapshot ?? options.serviceTierEvidence?.snapshot ?? null;
   if (serviceTierSnapshot !== null) validateServiceTierEvidenceSnapshot(serviceTierSnapshot);
   return { pricingCatalog, serviceTierSnapshot: structuredClone(serviceTierSnapshot) };
 }
@@ -459,13 +449,10 @@ export async function copyHistoryAchievementBackup(directory, record, destinatio
  * Create a self-contained SQLite backup plus an external manifest.
  * Existing destination files are rejected; partial output is removed.
  * @param {{
- *   edition?: "lite" | "waifu",
- *   pricingCatalog?: ReturnType<typeof import("./pricing.js").getPricingCatalog> | null,
+ *   pricingCatalog?: object | null,
  *   formatVersion?: number,
- *   achievementDatabaseFile?: string,
  *   achievementBackup?: {directory: string, record: any},
  *   serviceTierSnapshot?: any,
- *   serviceTierEvidence?: ReturnType<typeof import("./service-tier-evidence.js").serviceTierEvidenceFromSnapshot> | null
  * }} [options]
  */
 export async function createHistoryBackup(database, destinationFile, options = {}) {
@@ -477,9 +464,7 @@ export async function createHistoryBackup(database, destinationFile, options = {
   }
   const { pricingCatalog: pricingSnapshot, serviceTierSnapshot: snapshot } = await captureHistoryBackupInputs(options);
   const serviceTierEvidenceRecord = snapshot === null ? null : { snapshot, sha256: sha256(JSON.stringify(snapshot)) };
-  if (options.achievementDatabaseFile !== undefined && options.achievementBackup !== undefined)
-    throw new TypeError("achievementDatabaseFile and achievementBackup are mutually exclusive");
-  const hasAchievements = options.achievementDatabaseFile !== undefined || options.achievementBackup !== undefined;
+  const hasAchievements = options.achievementBackup !== undefined;
   const formatVersion =
     options.formatVersion ?? (pricingSnapshot === null ? HISTORY_BACKUP_FORMAT_VERSION : hasAchievements ? 2 : 1);
   if (
@@ -515,11 +500,7 @@ export async function createHistoryBackup(database, destinationFile, options = {
       inspection.close();
     }
     const databaseHash = await hashFile(temporaryDatabase);
-    if (options.achievementDatabaseFile !== undefined) {
-      const { createAchievementBackup } = await import("./achievement-backup.js");
-      achievementRecord = await createAchievementBackup(options.achievementDatabaseFile, temporaryAchievement);
-      achievementRecord.filename = path.basename(achievementFile);
-    } else if (options.achievementBackup !== undefined) {
+    if (options.achievementBackup !== undefined) {
       const { directory, record } = options.achievementBackup;
       await copyHistoryAchievementBackup(directory, record, temporaryAchievement);
       achievementRecord = { ...record, filename: path.basename(achievementFile) };
@@ -967,7 +948,7 @@ async function verifyHistoryBackupInScope(databaseFile, manifestFile, reader, ev
  * Snapshot mode returns the raw tier snapshot (or null) without loading its runtime codec.
  * @param {string} databaseFile
  * @param {string} [manifestFile]
- * @param {{ serviceTierEvidenceFormat?: "resolver" | "snapshot" }} [options]
+ * @param {{ serviceTierEvidenceFormat?: "snapshot" }} [options]
  */
 export async function loadHistoryBackupContext(
   databaseFile,
@@ -976,21 +957,15 @@ export async function loadHistoryBackupContext(
 ) {
   if (!options || typeof options !== "object" || Array.isArray(options))
     throw new TypeError("history context options must be an object");
-  const format = options.serviceTierEvidenceFormat ?? "resolver";
-  if (!["resolver", "snapshot"].includes(format))
-    throw new TypeError("serviceTierEvidenceFormat must be resolver or snapshot");
+  if (options.serviceTierEvidenceFormat && options.serviceTierEvidenceFormat !== "snapshot")
+    throw new TypeError("Only snapshot evidence is supported");
   const verified = await verifyHistoryBackup(databaseFile, manifestFile);
   const snapshot = verified.manifest.serviceTierEvidence?.snapshot ?? null;
   return {
     databaseFile: verified.databaseFile,
     manifestFile: verified.manifestFile,
     pricingCatalog: verified.manifest.pricing?.catalog ?? null,
-    serviceTierEvidence:
-      snapshot === null
-        ? null
-        : format === "snapshot"
-          ? snapshot
-          : (await import("./service-tier-evidence.js")).serviceTierEvidenceFromSnapshot(snapshot),
+    serviceTierEvidence: snapshot,
   };
 }
 

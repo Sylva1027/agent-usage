@@ -273,7 +273,7 @@ export function createUsageRoutes(context) {
             sendJson(response, 413, {
               code: "FULL_DETAIL_UNAVAILABLE",
               error:
-                "Full detail report is disabled in low-memory gateway mode. Restart with waifu-usage gateway --memory-mb 512.",
+                "Full detail report is disabled in low-memory gateway mode. Restart with agent-usage gateway --memory-mb 512.",
               quota: summary.quota,
             });
             return null;

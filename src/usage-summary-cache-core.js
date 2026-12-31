@@ -90,7 +90,7 @@ export class UsageSummaryCache {
     this.refreshClock = refreshClock;
     this.options = options;
     this.databaseFile =
-      options.databaseFile || path.join(options.homeDir || os.homedir(), ".codex-usage", "usage-index.sqlite");
+      options.databaseFile || path.join(options.homeDir || os.homedir(), ".agent-usage", "active.sqlite");
     this.file = `${this.databaseFile}.${cacheName ? `${cacheName}.` : ""}summaries.sqlite`;
     this.database = null;
     this.source = null;

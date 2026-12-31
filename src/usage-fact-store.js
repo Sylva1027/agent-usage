@@ -1755,7 +1755,7 @@ export function createUsageFactStoreClass(QueryOwner) {
       this.historyPeriodComparisonCache = null;
 
       this.databaseFile =
-        options.databaseFile || path.join(options.homeDir || os.homedir(), ".codex-usage", "usage-index.sqlite");
+        options.databaseFile || path.join(options.homeDir || os.homedir(), ".agent-usage", "active.sqlite");
       this.database = null;
       /** Per-read model catalog context for the `usage_model_group` UDF. */
       this.ownsDatabase = true;

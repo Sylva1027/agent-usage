@@ -30,7 +30,7 @@ export function createUsageExecutor(options = {}, configuration = {}) {
       "--max-old-space-size=224",
       "--max-semi-space-size=4",
     ],
-    workerFile: new URL("./usage-executor-lite.js", import.meta.url),
+    workerFile: new URL("./usage-executor.js", import.meta.url),
   });
   // The cache may come from another edition. Select the public record before
   // cloning it so foreign resolver objects never reach the child or the cache.

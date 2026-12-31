@@ -7,12 +7,11 @@ import path from "node:path";
 // are also used for imports, frozen readers, interchange and older tools.
 /** @param {any} [options] */
 export function liteStorageOptions(options = {}) {
-  const home = path.resolve(options.homeDir || os.homedir(), ".codex-usage");
-  const directory = path.join(home, "agent");
+  const directory = path.resolve(options.homeDir || os.homedir(), ".agent-usage");
   const active = path.join(directory, "active.sqlite");
   const explicitActive =
     options.databaseFile &&
-    path.resolve(options.databaseFile).endsWith(path.sep + path.join(".codex-usage", "agent", "active.sqlite"));
+    path.resolve(options.databaseFile).endsWith(path.sep + path.join(".agent-usage", "active.sqlite"));
   if (
     options.importContext ||
     (options.databaseFile &&
@@ -29,7 +28,6 @@ export function liteStorageOptions(options = {}) {
     liteActive: true,
     ...(standard
       ? {
-          liteLegacyFile: path.join(home, "usage-index.sqlite"),
           importStoreFile: options.importStoreFile || path.join(directory, "imports.json"),
           codexQuotaFile: options.codexQuotaFile || path.join(directory, "codex-quota.json"),
         }
@@ -95,7 +93,10 @@ export async function initialSettings(options, stagingDirectory = null) {
 // An HTTP published read checks the manifest and file *before* starting the
 // executor. Prepare settings first, and only start a worker if migration is due.
 export async function prepareLiteProfile(options) {
-  if (!options.liteActive || !options.liteLegacyFile) return false;
+  if (!options.liteActive) return false;
+  const { migrateProfile } = await import("./profile.js");
+  migrateProfile(options);
+  if (!options.liteLegacyFile) return false;
   const directory = path.dirname(options.databaseFile);
   if ((await fileInfo(directory))?.isSymbolicLink()) throw new Error("Agent Usage storage cannot be a directory link");
   if (await fileInfo(options.databaseFile)) return false;

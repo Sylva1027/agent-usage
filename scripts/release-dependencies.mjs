@@ -6,13 +6,6 @@ import { nativeRoot, nativeSourceFiles, readReleaseInput } from "./native-source
 
 export { readReleaseInput };
 
-export const EDITIONS = ["lite", "waifu"];
-export const ENTRY_OVERRIDES = {
-  "package.json": "lite/package.json",
-  "src/cli.js": "src/cli-lite.js",
-  "src/server.js": "src/server-lite.js",
-  "src/usage-executor.js": "src/usage-executor-lite.js",
-};
 const FORMAT_MODULES = new Set([
   "src/achievement-backup-format.js",
   "src/achievement-format-descriptor.js",
@@ -47,20 +40,6 @@ async function nativeInputs(root) {
   return hashes;
 }
 
-function enclosingBranch(node) {
-  for (let child = node; child.parent; child = child.parent) {
-    const parent = child.parent;
-    if (ts.isFunctionLike(parent)) break;
-    if (ts.isIfStatement(parent) || ts.isConditionalExpression(parent)) {
-      const [condition, yes, no] = ts.isIfStatement(parent)
-        ? [parent.expression, parent.thenStatement, parent.elseStatement]
-        : [parent.condition, parent.whenTrue, parent.whenFalse];
-      if (child === yes || child === no) return `${child === yes ? "then" : "else"} ${condition.getText()}`;
-    }
-  }
-  return null;
-}
-
 function parse(file, source) {
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   assert.equal(ast.parseDiagnostics.length, 0, `Invalid JS in ${file}`);
@@ -87,12 +66,7 @@ export function scriptEdge(node) {
 export function scriptReferences(file, source, lite) {
   const browser = file.startsWith("public/");
   const references = new Set();
-  const exceptions = new Map(
-    lite?.optionalHistory
-      .filter(([from]) => from === file)
-      .map(([, kind, name, branch]) => [`${kind} ${name}`, branch]),
-  );
-  function moduleEdge(node, kind, literal) {
+  function moduleEdge(literal) {
     assert.ok(literal && ts.isStringLiteralLike(literal), `Nonliteral release dependency in ${file}`);
     const name = literal.text;
     if (!browser && name.startsWith("node:")) return;
@@ -100,17 +74,13 @@ export function scriptReferences(file, source, lite) {
       /^\.\.?\//.test(name) || (browser && /^\/(?!\/)/.test(name)),
       `External release dependency in ${file}: ${name}`,
     );
-    const key = `${kind} ${name}`;
-    if (exceptions.has(key)) {
-      assert.equal(enclosingBranch(node), exceptions.get(key), `Unguarded history dependency: ${file} -> ${name}`);
-      exceptions.delete(key);
-    } else references.add(name);
+    references.add(name);
   }
   let exposed;
   function visit(node) {
     const edge = scriptEdge(node);
     if (edge) {
-      moduleEdge(node, ...edge);
+      moduleEdge(edge[1]);
     } else if (
       browser &&
       ts.isStringLiteralLike(node) &&
@@ -119,7 +89,7 @@ export function scriptReferences(file, source, lite) {
       references.add(node.text);
     } else if (
       lite &&
-      file === "src/server-lite.js" &&
+      file === "src/server.js" &&
       ts.isCallExpression(node) &&
       node.expression.getText() === "publicFiles.set"
     ) {
@@ -130,7 +100,7 @@ export function scriptReferences(file, source, lite) {
       );
     } else if (
       lite &&
-      file === "src/server-lite.js" &&
+      file === "src/server.js" &&
       ts.isVariableDeclaration(node) &&
       node.name.getText() === "LITE_PUBLIC_FILES"
     ) {
@@ -143,7 +113,7 @@ export function scriptReferences(file, source, lite) {
     ts.forEachChild(node, visit);
   }
   visit(parse(file, source));
-  if (lite && file === "src/server-lite.js") {
+  if (lite && file === "src/server.js") {
     assert.deepEqual(exposed?.sort(), lite.litePublicFiles, "Server allowlist differs from the Lite public inventory");
   }
   return [...references];
@@ -174,7 +144,7 @@ export function releaseReferences(file, source, lite) {
     for (const reference of scriptReferences(file, text, lite)) add(reference);
   };
   if (file.endsWith(".js")) script(source);
-  if (lite && file === "src/server-lite.js") {
+  if (lite && file === "src/server.js") {
     for (const asset of lite.litePublicFiles) targets.add(asset);
   }
   if (lite && file.endsWith(".html")) {
@@ -203,8 +173,7 @@ export function assertRuntimePath(file) {
   );
 }
 
-export async function releaseInputs(edition, root, { packaged = false, browserOnly = false } = {}) {
-  assert.ok(EDITIONS.includes(edition), `Unknown edition: ${edition}`);
+export async function releaseInputs(root, { browserOnly = false } = {}) {
   const inputs = new Map();
   const queue = browserOnly
     ? []
@@ -212,40 +181,32 @@ export async function releaseInputs(edition, root, { packaged = false, browserOn
   const native = browserOnly ? null : await nativeInputs(root);
   if (native) queue.push(receiptPath, ...native.keys());
 
-  let lite, expected;
-  if (edition === "lite") {
-    lite = await import("./lite/runtime-files.mjs");
-    if (browserOnly) {
-      const file = "src/server-lite.js";
-      scriptReferences(file, (await readReleaseInput(root, file)).toString("utf8"), lite);
-      queue.push(...lite.litePublicFiles);
-      expected = new Set(lite.litePublicFiles);
-    } else {
-      // cli-lite.js only ships as cli.js. Both other aliases are also imported by their source names.
-      expected = new Set([...queue, ...lite.liteRuntimeFiles]);
-      expected.delete(ENTRY_OVERRIDES["src/cli.js"]);
-    }
+  let expected;
+  const lite = await import("./lite/runtime-files.mjs");
+  if (browserOnly) {
+    const file = "src/server.js";
+    scriptReferences(file, (await readReleaseInput(root, file)).toString("utf8"), lite);
+    queue.push(...lite.litePublicFiles);
+    expected = new Set(lite.litePublicFiles);
   } else {
-    const { waifuReleaseAssets } = await import("./waifu-release-assets.mjs");
-    queue.push(...(await waifuReleaseAssets((file) => readReleaseInput(root, file), browserOnly)));
+    expected = new Set([...queue, ...lite.liteRuntimeFiles]);
   }
 
   for (const file of queue) {
     if (inputs.has(file)) continue;
     assertRuntimePath(file);
     assert.ok(!browserOnly || file.startsWith("public/"), `Browser dependency escaped public/: ${file}`);
-    if (lite) assert.ok(expected.has(file) && !isLiteForbidden(file), `Lite dependency is forbidden: ${file}`);
-    const logical = lite ? (ENTRY_OVERRIDES[file] ?? file) : file;
-    const sourceFile = packaged ? file : logical;
+    assert.ok(expected.has(file) && !isLiteForbidden(file), `Lite dependency is forbidden: ${file}`);
+    const sourceFile = file;
     const bytes = await readReleaseInput(root, sourceFile);
     if (native?.has(file)) {
       assert.equal(createHash("sha256").update(bytes).digest("hex"), native.get(file), `Native hash differs: ${file}`);
     }
     inputs.set(file, sourceFile);
     if (/\.(?:js|css|html|svg)$/.test(file)) {
-      queue.push(...releaseReferences(logical, bytes.toString("utf8"), lite));
+      queue.push(...releaseReferences(file, bytes.toString("utf8"), lite));
     }
   }
-  if (lite) assert.deepEqual(new Set(inputs.keys()), expected, "Lite runtime dependency closure differs");
+  assert.deepEqual(new Set(inputs.keys()), expected, "Lite runtime dependency closure differs");
   return Object.fromEntries([...inputs.entries()].sort(([a], [b]) => a.localeCompare(b, "en")));
 }

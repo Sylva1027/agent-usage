@@ -1,32 +1,11 @@
-# Credits / 来源与致谢
+# Credits and origin / 致谢与来源
 
-## 项目来源与维护 / Origins and maintenance
+Agent Usage is independently maintained by [Sylva1027](https://github.com/Sylva1027). The project grew out of [Codex Usage](https://github.com/DhWU-coder/codex-usage), created by wudonghao ([DhWU-coder](https://github.com/DhWU-coder)). Thank you to the original author and everyone who contributed to the [earlier development history](https://github.com/Sylva1027/waifu-usage/commits/76c94473cdd71ced42d8094c4eba1e848e7c78a2/).
 
-Waifu Usage 由 [Sylva1027](https://github.com/Sylva1027) 独立维护。项目最初基于 [Codex Usage](https://github.com/DhWU-coder/codex-usage)，此后围绕多 Agent 数据接入、统计架构、历史保留、Lite／Waifu 双版本和个性化体验持续独立开发。
+Agent Usage 由 [Sylva1027](https://github.com/Sylva1027) 独立维护。项目最初基于 wudonghao（[DhWU-coder](https://github.com/DhWU-coder)）创作的 [Codex Usage](https://github.com/DhWU-coder/codex-usage)。感谢原作者和[原仓提交记录](https://github.com/Sylva1027/waifu-usage/commits/76c94473cdd71ced42d8094c4eba1e848e7c78a2/)中的贡献者。
 
-Waifu Usage is independently maintained by [Sylva1027](https://github.com/Sylva1027). The project began with [Codex Usage](https://github.com/DhWU-coder/codex-usage) and has since been independently developed around support for multiple agents, usage architecture, history retention, Lite and Waifu editions, and personalization.
+The [v2 snapshot](https://github.com/Sylva1027/agent-usage/tree/v2) starts a new Git history. It was produced by the [standalone exporter at 1edb3a0](https://github.com/Sylva1027/waifu-usage/blob/1edb3a0282efaf3344e0b69d814e1c31912086df/scripts/lite/export-source.mjs). Later changes include applicable work through [76c9447](https://github.com/Sylva1027/waifu-usage/commit/76c94473cdd71ced42d8094c4eba1e848e7c78a2).
 
-感谢 Codex Usage 原作者 wudonghao（[DhWU-coder](https://github.com/DhWU-coder)）提供的基础，以及提交历史中记录的各位贡献者。
+本仓以原版 v2 导出的独立源码为起点，另行接入截至 `76c9447` 的相关更新。代码保留原版权声明，采用 [MIT License](LICENSE)。工具名称和标识归各自权利人所有。
 
-Thank you to Codex Usage's original author, wudonghao ([DhWU-coder](https://github.com/DhWU-coder)), for the foundation, and to the contributors recorded in the Git history.
-
-## 代码许可与版权 / Code license and copyright
-
-项目代码采用 [MIT License](LICENSE)。保留原作者的版权声明，并为 Sylva1027 的原创贡献增加版权声明；具体贡献记录见 Git 提交历史。
-
-The project code uses the [MIT License](LICENSE). The original author's copyright notice is retained, with an additional notice for Sylva1027's original contributions. The Git history records individual contributions.
-
-## 字体 / Fonts
-
-- [Inter Variable](https://rsms.me/inter/) · SIL Open Font License 1.1 ([Inter OFL](public/assets/fonts/Inter-OFL.txt)).
-- [Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC) · Google Fonts v41 WOFF2, SIL Open Font License 1.1 ([Noto Sans SC OFL](public/assets/fonts/NotoSansSC-OFL.txt)).
-
-## 角色形象与素材 / Character artwork and assets
-
-部分角色形象来自 [ZipZipPipe](https://space.bilibili.com/4168597)，感谢其创作。第三方角色形象及素材的权利归各自权利人所有，其许可不因本项目代码采用 MIT 而改变。
-
-Some character artwork is by [ZipZipPipe](https://space.bilibili.com/4168597). Thank you for the artwork. Rights to third-party characters and assets belong to their respective rights holders; the code's MIT license does not change those assets' licenses.
-
-## 工具标识 / Tool logos
-
-- Oh My Pi · [官方图标 / Official icon](https://github.com/can1357/oh-my-pi/blob/d1d9269b9a7134bc5cda24365120382a9b7412df/packages/collab-web/public/favicon.png) · [MIT License](docs/images/harnesses/omp.LICENSE.txt)
+The [MIT License](LICENSE) retains the original copyright notices. Tool names and marks belong to their respective owners.

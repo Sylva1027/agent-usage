@@ -12,18 +12,14 @@ if (process.argv[1] && realpathSync(entryFile) === realpathSync(process.argv[1])
   runCli({
     edition: "lite",
     entryFile,
-    help: createCliHelp("Agent Usage", "agent-usage", {
-      aliases: ["waifu-usage", "waifu-agent-usage", "codex-usage", "cud"],
-      errorCommand: "waifu-usage",
-      defaultHistorySource: true,
-    }),
+    help: createCliHelp("Agent Usage", "agent-usage"),
     defaultMemoryMb: 512,
     validateArgs(args) {
       if (args.some((arg) => arg === "--with-achievements" || arg.startsWith("--with-achievements="))) {
-        return "History backup restore failed: Full achievement restore requires the Waifu edition";
+        return "History backup restore failed: Achievement restoration is unavailable in Agent Usage";
       }
     },
-    loadServer: () => import("./server-lite.js"),
+    loadServer: () => import("./server.js"),
     loadStore: () => import("./usage-store-lite.js"),
     async loadReport() {
       const { buildUsageReport, toPublicUsageReport } = await import("./usage-sources.js");
@@ -39,7 +35,7 @@ if (process.argv[1] && realpathSync(entryFile) === realpathSync(process.argv[1])
       },
       options: { pricingCatalog: null, serviceTierSnapshot: null, serviceTierEvidenceFormat: "snapshot" },
       publicationOptions: () => ({ serviceTierEvidence: null }),
-      loadExecutor: () => import("./usage-executor-lite.js"),
+      loadExecutor: () => import("./usage-executor.js"),
     }),
   }).catch((error) => {
     console.error(error.stack || error.message);

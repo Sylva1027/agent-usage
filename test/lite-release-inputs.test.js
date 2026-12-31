@@ -54,46 +54,25 @@ test("Lite maps its own metadata and exact runtime in a checkout without Waifu, 
   });
   t.after(() => hooks.deregister());
 
-  const files = [
-    ...liteRuntimeFiles.filter((file) => file !== "package.json"),
-    "lite/package.json",
-    "LICENSE",
-    "CREDITS.md",
-  ];
+  const files = [...liteRuntimeFiles, "LICENSE", "CREDITS.md"];
   for (const file of files) {
     const target = path.join(root, file);
     await mkdir(path.dirname(target), { recursive: true });
     await copyFile(new URL(`../${file}`, import.meta.url), target);
   }
-  const browser = await releaseInputs("lite", root, { browserOnly: true });
+  const browser = await releaseInputs(root, { browserOnly: true });
   assert.deepEqual(browser, identity(litePublicFiles));
   assert.ok(!Object.hasOwn(browser, "public/quota-usage.js"));
 
   const native = await nativeFixture(root);
-  const expected = {
-    ...identity([
-      ...files.filter((file) => file !== "lite/package.json" && file !== "src/cli-lite.js"),
-      ...native.files,
-    ]),
-    "package.json": "lite/package.json",
-    "src/cli.js": "src/cli-lite.js",
-    "src/server.js": "src/server-lite.js",
-    "src/usage-executor.js": "src/usage-executor-lite.js",
-  };
-  assert.deepEqual(await releaseInputs("lite", root), expected);
-  for (const [target, source] of Object.entries(expected)) {
-    if (source !== target) await copyFile(path.join(root, source), path.join(root, target));
-  }
-  await unlink(path.join(root, "lite/package.json"));
-  await unlink(path.join(root, "src/cli-lite.js"));
-  const packaged = () => releaseInputs("lite", root, { packaged: true });
-  assert.deepEqual(await packaged(), identity(Object.keys(expected)));
-  await assert.rejects(releaseInputs("lite", root), { code: "ENOENT" });
+  const expected = identity([...files, ...native.files]);
+  const packaged = () => releaseInputs(root);
+  assert.deepEqual(await packaged(), expected);
 
   const entry = path.join(root, "src/cli.js");
   const original = await readFile(entry, "utf8");
   await writeFile(entry, `${original}\nimport "./usage-summary-cache.js";`);
-  await assert.rejects(packaged(), /Outside Lite: src\/cli-lite\.js -> \.\/usage-summary-cache\.js/);
+  await assert.rejects(packaged(), /Outside Lite: src\/cli\.js -> \.\/usage-summary-cache\.js/);
   await writeFile(entry, original);
   const core = path.join(root, "src/cli-history.js");
   const source = await readFile(core, "utf8");
@@ -112,7 +91,7 @@ test("Lite maps its own metadata and exact runtime in a checkout without Waifu, 
 test("A native receipt cannot expand, shrink or redirect the source inventory", async (t) => {
   const root = await temporaryRoot(t);
   const { sourceSha256, update } = await nativeFixture(root);
-  const inputs = () => releaseInputs("lite", root);
+  const inputs = () => releaseInputs(root);
   for (const extra of ["src/ignored.txt", "../../package.json", "src/../build.ps1", "src/untracked.rs"]) {
     await update({ sourceSha256: { ...sourceSha256, [extra]: sha256(extra) } });
     await assert.rejects(inputs(), /Native receipt source inventory differs/);

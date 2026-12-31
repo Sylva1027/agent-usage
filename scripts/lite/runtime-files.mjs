@@ -12,11 +12,11 @@ export const liteOwnedFiles = new Set([
   "public/lite/timeline.js",
   "public/lite/timeline-view.js",
   "public/lite/zcode.png",
-  "src/cli-lite.js",
+  "src/cli.js",
   "src/lite-storage.js",
   "src/lite-storage-migration.js",
-  "src/server-lite.js",
-  "src/usage-executor-lite.js",
+  "src/server.js",
+  "src/usage-executor.js",
   "src/usage-projection-owner.js",
   "src/usage-store-lite.js",
   "src/usage-summary-cache-lite.js",
@@ -49,6 +49,7 @@ export const liteRuntimeFiles = [
   "src/claude-code-usage.js",
   "src/cli-arguments.js",
   "src/cli-core.js",
+  "src/profile.js",
   "src/cli-history.js",
   "src/codex-giant-line.js",
   "src/codex-guardian-store.js",
@@ -128,13 +129,3 @@ export const liteRuntimeFiles = [
 export const litePublicFiles = liteRuntimeFiles
   .filter((file) => file.startsWith("public/") && file !== "public/quota-usage.js")
   .sort();
-
-// One exception per call site. A static import, a duplicate or an unguarded call must fail
-// even if the same module is already optional elsewhere in this file.
-export const optionalHistory = [
-  ["src/history-backup.js", "require", "./pricing.js", "then options.pricingCatalog === undefined && !lite"],
-  ["src/history-backup.js", "require", "./service-tier-evidence.js", "else options.serviceTierEvidence == null"],
-  ["src/history-backup.js", "import", "./service-tier-evidence.js", 'else format === "snapshot"'],
-  ["src/history-backup.js", "import", "./achievement-backup.js", "then options.achievementDatabaseFile !== undefined"],
-  ["src/history-archive.js", "import", "./achievement-backup.js", "then options.achievementDatabaseFile !== undefined"],
-];

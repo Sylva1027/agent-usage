@@ -8,3 +8,7 @@
 *.log
 .DS_Store
 Thumbs.db
+.agent-usage/
+.codex-usage/
+*.sqlite-wal
+*.sqlite-shm

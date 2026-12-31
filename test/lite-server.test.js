@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { createLiteEditionFixture } from "../test-support/lite-edition-fixture.mjs";
 import { createLiteBoundaryProbe } from "../test-support/lite-boundary-probe.mjs";
 import { listenOnFetchPort } from "../test-support/fetch-port.mjs";
-import { createUsageServer } from "../src/server-lite.js";
+import { createUsageServer } from "../src/server.js";
 import { UsageSummaryCache } from "../src/usage-summary-cache-lite.js";
 
 test("Lite's published dashboard reads the index across restarts and only the explicit refresh ingests new records", async (t) => {
@@ -333,7 +333,7 @@ test("Lite HTTP, refresh, full report and freeze run without Waifu modules in ei
   const fixture = createLiteEditionFixture();
   t.after(fixture.close);
   const forbiddenModules = [
-    "src/server.js",
+    "src/waifu/usage-reader.js",
     "src/waifu/server-features.js",
     "src/waifu/usage-watch.js",
     "src/usage-source-watch.js",
@@ -354,7 +354,7 @@ test("Lite HTTP, refresh, full report and freeze run without Waifu modules in ei
     "public/waifu-timeline.js",
   ];
   const probe = createLiteBoundaryProbe(fixture.root, { forbiddenModules });
-  const serverModule = new URL("../src/server-lite.js", import.meta.url).href;
+  const serverModule = new URL("../src/server.js", import.meta.url).href;
   const ports = new URL("../test-support/fetch-port.mjs", import.meta.url).href;
   const scenario = `
     import assert from "node:assert/strict";

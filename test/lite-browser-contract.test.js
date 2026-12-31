@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { statSync } from "node:fs";
 import test from "node:test";
-import { createUsageServer, LITE_PUBLIC_FILES } from "../src/server-lite.js";
+import { createUsageServer, LITE_PUBLIC_FILES } from "../src/server.js";
 import { listenOnFetchPort } from "../test-support/fetch-port.mjs";
 import { measureLiteBrowser, resolveLiteBrowserRuntime } from "../test-support/lite-browser.mjs";
 import { createLiteEditionFixture } from "../test-support/lite-edition-fixture.mjs";

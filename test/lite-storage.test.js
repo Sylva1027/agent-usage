@@ -12,7 +12,7 @@ import {
 } from "../src/history-archive.js";
 import { createHistoryBackup, verifyHistoryBackup } from "../src/history-backup.js";
 import { liteStorageOptions } from "../src/lite-storage.js";
-import { createUsageServer } from "../src/server-lite.js";
+import { createUsageServer } from "../src/server.js";
 import { UsageStore } from "../src/usage-store-lite.js";
 import { UsageSummaryCache } from "../src/usage-summary-cache-lite.js";
 import { listenOnFetchPort } from "../test-support/fetch-port.mjs";
@@ -25,6 +25,7 @@ function fixture(t) {
     databaseFile: undefined,
     importStoreFile: undefined,
     retentionNow: f.filters.now,
+    liteLegacyFile: path.join(f.root, "explicit", "usage-index.sqlite"),
   };
   const profile = liteStorageOptions(options);
   const stores = [];
@@ -60,7 +61,7 @@ test("Agent Usage carries over only recent facts from a live WAL and owns its ow
   previous.writeMeta("wal_probe", "committed");
   assert.ok((await stat(`${profile.liteLegacyFile}-wal`)).size > 32);
   const lite = f.openStore();
-  const active = path.join(directory, "agent", "active.sqlite");
+  const active = path.join(f.root, ".agent-usage", "active.sqlite");
   assert.equal(lite.databaseFile, active);
   assert.equal(new UsageSummaryCache(f.options).databaseFile, active);
   await lite.open();
@@ -172,7 +173,7 @@ test("first open is exclusive and cannot turn an unrelated or linked database in
   await f.previous.sync();
   f.previous.close();
   await link(f.profile.liteLegacyFile, active);
-  await assert.rejects(lite.open(), { code: "LITE_STORAGE_INVALID" });
+  await assert.rejects(lite.open(), { code: "PROFILE_UPGRADE_FAILED" });
   await rename(active, path.join(f.root, "extra-link.sqlite"));
   const other = f.openStore();
   await Promise.all([lite.open(), other.open()]);
@@ -198,7 +199,7 @@ test("CLI backup and exchange age a private copy while active archive maintenanc
   db.prepare("UPDATE events SET timestamp_ms=? WHERE session_id='lite-B'").run(Date.parse(old));
   store.close();
   const original = await readFile(store.databaseFile);
-  const cli = (...args) => promisify(execFile)(process.execPath, ["src/cli-lite.js", "history", ...args]);
+  const cli = (...args) => promisify(execFile)(process.execPath, ["src/cli.js", "history", ...args]);
   const native = path.join(f.root, "native.sqlite");
   const bundle = path.join(f.root, "portable");
   await cli("backup", native, "--home-dir", f.root);

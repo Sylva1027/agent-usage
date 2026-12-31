@@ -24,24 +24,20 @@ const { values } = parseArgs({
   options: {
     candidate: { type: "string" },
     output: { type: "string" },
-    lane: { type: "string" },
     smoke: { type: "boolean" },
   },
 });
-assert.ok(["standalone", "mixed"].includes(values.lane));
 assert.ok(values.candidate && values.output);
 const out = path.resolve(values.output);
 mkdirSync(out);
 const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const smoke = Boolean(values.smoke);
-const solo = values.lane === "standalone";
-const phases = solo ? ["lite"] : ["waifu", "lite", "switch"];
-const durationMs = (solo ? 7200 : 2400) * 1000;
+const durationMs = 7200 * 1000;
 const log = (row) =>
   appendFileSync(path.join(out, "trace.jsonl"), `${JSON.stringify({ utc: new Date().toISOString(), ...row })}\n`);
 const receipt = {
-  lane: values.lane,
+  lane: "standalone",
   smoke,
   node: process.version,
   sqlite: process.versions.sqlite,
@@ -51,14 +47,13 @@ const receipt = {
   phases: [],
   passed: false,
 };
-// The mixed lane intentionally reuses the explicit cross-edition fixture file.
 // Standalone must exercise the default rolling profile, with in-window inputs.
 const yesterday = new Date();
 yesterday.setDate(yesterday.getDate() - 1);
 yesterday.setHours(12, 0, 0, 0);
-const fixture = createLiteEditionFixture(solo ? { firstMs: yesterday.getTime() } : {});
-const customDate = solo ? yesterday.toLocaleDateString("sv-SE") : "2026-11-16";
-const db = solo ? path.join(fixture.root, ".codex-usage/agent/active.sqlite") : fixture.options.databaseFile;
+const fixture = createLiteEditionFixture({ firstMs: yesterday.getTime() });
+const customDate = yesterday.toLocaleDateString("sv-SE");
+const db = path.join(fixture.root, ".agent-usage/active.sqlite");
 const scratch = path.join(fixture.root, "scratch");
 let active;
 let stats;
@@ -80,7 +75,8 @@ function setup() {
   for (const key of Object.keys(process.env)) {
     if (/^(?:CODEX_|WAIFU_|CLAUDE_CONFIG_DIR|HERMES_HOME|AGENT_USAGE_)/.test(key)) delete process.env[key];
   }
-  for (const edition of solo ? ["lite"] : ["lite", "waifu"]) {
+  {
+    const edition = "lite";
     const src = path.resolve(values.candidate, edition);
     const manifest = read(path.join(src, "release-manifest.json")).variants[edition];
     const acceptance = read(path.join(src, "acceptance-browser.json"));
@@ -102,7 +98,8 @@ async function start(edition) {
   const { createUsageServer } = await import(targets[edition]);
   const server = createUsageServer({
     ...fixture.options,
-    ...(solo && { databaseFile: undefined, importStoreFile: undefined }),
+    databaseFile: undefined,
+    importStoreFile: undefined,
     pricingFetcher: async () => new Response("", { status: 503 }),
   });
   active = { server, edition, snapshots: [] };
@@ -156,18 +153,15 @@ function check(data, totals = expected()) {
   assert.equal(data.summary.sessionCount, 4);
   assert.equal(data.summary.cacheHitRate, totals.cached / (totals.total - 310 + 150));
   assert.equal(data.periodComparison.totals.all.total, totals.total);
-  assert.equal("costEstimate" in data.summary, active.edition === "waifu");
+  assert.equal("costEstimate" in data.summary, false);
 }
 async function live() {
-  const lite = active.edition === "lite";
-  if (lite) assert.ok((await request("/api/usage/refresh", { method: "POST" })).checkedAt);
-  const payload = await request(dashboard + (lite ? "&published=1" : ""));
+  assert.ok((await request("/api/usage/refresh", { method: "POST" })).checkedAt);
+  const payload = await request(dashboard + "&published=1");
   check(payload);
-  if (solo) {
-    assert.equal(payload.metadata.retention?.days, 92);
-    assert.equal(payload.summary.range.coverage, "full");
-    receipt.retentionDays = payload.metadata.retention.days;
-  }
+  assert.equal(payload.metadata.retention?.days, 92);
+  assert.equal(payload.summary.range.coverage, "full");
+  receipt.retentionDays = payload.metadata.retention.days;
 }
 async function abortRead() {
   const abort = new AbortController();
@@ -198,7 +192,7 @@ async function ranges() {
       params.set("startDate", customDate);
       params.set("endDate", customDate);
     }
-    if (active.edition === "lite") params.set("published", "1");
+    params.set("published", "1");
     const { summary } = await request(`/api/usage?${params}`);
     const { range } = summary;
     assert.equal(range.preset, preset);
@@ -291,12 +285,11 @@ async function exercise(phase) {
   };
   receipt.phases.push(stats);
   const started = performance.now();
-  const block = smoke ? 2 : phase === "switch" ? 30 : 120;
   log({ event: "begin", phase });
   while (smoke ? stats.cycles < 4 : performance.now() - started < durationMs) {
     const i = stats.cycles;
     if (!active) {
-      const edition = phase === "switch" ? (Math.floor(i / block) % 2 === 0 ? "waifu" : "lite") : phase;
+      const edition = "lite";
       await start(edition);
       await live();
     }
@@ -328,23 +321,15 @@ async function exercise(phase) {
     if (i % (smoke ? 2 : 20) === 0) {
       await abortRead();
       await ranges();
-      if (phase === "switch") {
-        await abortRead();
-        await ranges();
-      }
     }
     if (i % (smoke ? 2 : 15) === 0) {
-      const lite = active.edition === "lite";
-      if (lite) await Promise.all(Array.from({ length: 4 }, () => request("/api/usage/refresh", { method: "POST" })));
-      const replies = await Promise.all(
-        Array.from({ length: 4 }, () => request(dashboard + (lite ? "&published=1" : ""))),
-      );
+      await Promise.all(Array.from({ length: 4 }, () => request("/api/usage/refresh", { method: "POST" })));
+      const replies = await Promise.all(Array.from({ length: 4 }, () => request(dashboard + "&published=1")));
       for (const data of replies) check(data);
       stats.bursts++;
     }
     stats.cycles++;
     if (i % 10 === 0 || smoke) sample();
-    if (!solo && stats.cycles % block === 0) await stop();
     if (!smoke) await wait(Math.max(0, Math.min(durationMs, stats.cycles * 2000) - (performance.now() - started)));
   }
   if (active) await stop();
@@ -354,14 +339,14 @@ async function exercise(phase) {
   if (!smoke) {
     assert.ok(stats.seconds >= durationMs / 1000);
     assert.ok(stats.cycles >= durationMs / 2500);
-    if (solo) assert.ok(stats.evictions > 0);
+    assert.ok(stats.evictions > 0);
   }
   log({ event: "end", ...stats });
 }
 try {
   setup();
   receipt.started = new Date().toISOString();
-  for (const phase of phases) await exercise(phase);
+  await exercise("lite");
   receipt.totals = expected();
   receipt.appends = count;
   receipt.passed = true;

@@ -76,15 +76,9 @@ const EXCLUSIVE_FIELDS = new Set([
   "modelUsageAsOf",
 ]);
 
-export function assertEditionPayload(edition, payload) {
+export function assertEditionPayload(payload) {
   assert.ok(typeof payload.usageVersion === "string" && payload.usageVersion.length > 0, "Missing usageVersion");
-  if (edition === "waifu") {
-    for (const key of ["pricingCatalog", "achievementShareReceipt"]) assert.ok(Object.hasOwn(payload, key), key);
-    for (const key of ["costEstimate", "rangeMetrics", "records"]) assert.ok(Object.hasOwn(payload.summary, key), key);
-    assert.ok(payload.summary.costEstimate.pricedTokens > 0, "Waifu pricing must execute");
-    return;
-  }
-  assert.equal(edition, "lite");
+
   const pure = (value) => {
     if (!value || typeof value !== "object") return;
     for (const [key, child] of Object.entries(value)) {

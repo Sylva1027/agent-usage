@@ -480,7 +480,7 @@ function candidateMetadata(database) {
 
 /**
  * Build an unregistered archive candidate from a private filtered database copy.
- * Lite packages default to unpriced v3. In the shared source tree, pass edition: "lite" for this default.
+ * Agent Usage writes unpriced v3 by default.
  * @param {Parameters<typeof createHistoryBackup>[2] & {startMs?: number, endMs?: number}} [options]
  */
 export async function createHistoryArchiveCandidate(database, destinationFile, options = {}) {
@@ -983,21 +983,9 @@ export async function stageHistoryArchiveBundle(database, stagingDirectory, opti
       pricingCatalog,
       serviceTierSnapshot,
     });
-    let achievementRecord;
-    if (options.achievementDatabaseFile !== undefined) {
-      const { createAchievementBackup } = await import("./achievement-backup.js");
-      achievementRecord = await createAchievementBackup(
-        options.achievementDatabaseFile,
-        path.join(destination, "achievements.sqlite"),
-      );
-    }
     const manifest = {
-      formatVersion: pricingCatalog === null ? 3 : achievementRecord ? 2 : HISTORY_ARCHIVE_BUNDLE_FORMAT_VERSION,
-      ...(pricingCatalog === null
-        ? { achievements: achievementRecord ?? null }
-        : achievementRecord
-          ? { achievements: achievementRecord }
-          : {}),
+      formatVersion: pricingCatalog === null ? 3 : HISTORY_ARCHIVE_BUNDLE_FORMAT_VERSION,
+      ...(pricingCatalog === null ? { achievements: null } : {}),
       main: {
         databaseFile: "main.sqlite",
         manifestFile: "main.manifest.json",

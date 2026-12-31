@@ -1,2 +1,7 @@
 * text=auto eol=lf
 *.png binary
+
+/test/fixtures/** -text
+/docs export-ignore
+*.webp binary
+*.gz binary

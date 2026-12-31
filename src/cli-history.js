@@ -1,3 +1,4 @@
+import { migrateProfile } from "./profile.js";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,7 +36,11 @@ export async function runHistoryCommand(args, { help, loadStore, policy }) {
   } = policy;
   function publicationArgs(args) {
     const fields = withoutOption(args, "--home-dir");
-    if (fields.length === 2 && policy.defaultDatabase) fields.splice(1, 0, policy.defaultDatabase(reportOptions(args)));
+    if (fields.length === 2 && policy.defaultDatabase) {
+      const options = reportOptions(args);
+      migrateProfile(options);
+      fields.splice(1, 0, policy.defaultDatabase(options));
+    }
     return fields;
   }
 

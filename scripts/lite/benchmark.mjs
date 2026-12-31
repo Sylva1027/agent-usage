@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createHistoryArchiveCandidate, prepareHistoryArchiveCommit } from "../../src/history-archive.js";
 import { liteStorageOptions } from "../../src/lite-storage.js";
-import { createUsageServer } from "../../src/server-lite.js";
+import { createUsageServer } from "../../src/server.js";
 import { UsageStore } from "../../src/usage-store-lite.js";
 import { listenOnFetchPort } from "../../test-support/fetch-port.mjs";
 import { measureLiteBrowser } from "../../test-support/lite-browser.mjs";

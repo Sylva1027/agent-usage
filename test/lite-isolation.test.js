@@ -74,7 +74,7 @@ test("Lite CLI, HTTP and forked executor work from a source tree containing only
   );
 
   await withLiteCli(fixture, ({ base }) => check(base), { cwd, command: "serve" });
-  const { stdout } = await promisify(execFile)(process.execPath, ["src/cli-lite.js", "summary", "--json"], {
+  const { stdout } = await promisify(execFile)(process.execPath, ["src/cli.js", "summary", "--json"], {
     cwd,
     env: liteFixtureEnv(fixture),
     timeout: 30_000,

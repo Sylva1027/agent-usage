@@ -16,7 +16,7 @@ import {
 } from "../public/dashboard-render.js";
 import { homeRowsFromMetadata, renderHomesHtml, renderSourceOptionsHtml } from "../public/source-view.js";
 import { resolveLiteBrowserRuntime } from "../test-support/lite-browser.mjs";
-import { createUsageServer } from "../src/server-lite.js";
+import { createUsageServer } from "../src/server.js";
 import { listenOnFetchPort } from "../test-support/fetch-port.mjs";
 import { createLiteEditionFixture } from "../test-support/lite-edition-fixture.mjs";
 

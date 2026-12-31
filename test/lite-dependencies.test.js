@@ -10,7 +10,7 @@ const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf
 const dependencies = (file, source) => releaseReferences(file, source, lite);
 
 test("Lite CLI reaches exactly the approved source and public files without reading Waifu or native artifacts", () => {
-  const reached = new Set(["src/cli-lite.js"]);
+  const reached = new Set(["src/cli.js"]);
   for (const file of reached) {
     for (const target of dependencies(file, read(file))) reached.add(target);
   }
@@ -19,7 +19,7 @@ test("Lite CLI reaches exactly the approved source and public files without read
 
 test("Lite rejects new dependencies, reverse imports, computed edges and unapproved resources", () => {
   for (const [file, injected] of [
-    ["src/cli-lite.js", 'import "./usage-summary-cache.js";'],
+    ["src/cli.js", 'import "./usage-summary-cache.js";'],
     ["src/usage-reader.js", 'export * from "./usage-store-lite.js";'],
     ["src/usage-reader.js", 'require("./waifu/unlisted.js");'],
     ["src/usage-reader.js", 'new URL("./unlisted.js", import.meta.url);'],
@@ -44,23 +44,23 @@ test("Lite rejects new dependencies, reverse imports, computed edges and unappro
 });
 
 test("Lite server cannot expose extra assets through the allowlist or an alias", () => {
-  const file = "src/server-lite.js";
+  const file = "src/server.js";
   const source = read(file).replace("LITE_PUBLIC_FILES = [", 'LITE_PUBLIC_FILES = ["skins.js",');
   assert.throws(() => dependencies(file, source), /Server allowlist/);
   assert.throws(() => dependencies(file, 'publicFiles.set("/bad", "/skins.js");'), /Unexpected Lite public alias/);
 });
 
-test("Waifu history exceptions cannot admit a new static, unguarded or duplicate edge", () => {
+test("History transfer cannot import an optional runtime, even conditionally", () => {
   const file = "src/history-backup.js";
   const conditional = 'if (options.pricingCatalog === undefined && !lite) require("./pricing.js");';
-  assert.throws(() => dependencies(file, conditional.replace(" && !lite", "")), /Unguarded history/);
-  assert.equal(dependencies(file, conditional).size, 0);
+  assert.throws(() => dependencies(file, conditional.replace(" && !lite", "")), /Outside Lite/);
+  assert.throws(() => dependencies(file, conditional), /Outside Lite/);
   assert.throws(() => dependencies(file, 'import "./pricing.js";'), /Outside Lite/);
-  assert.throws(() => dependencies(file, 'require("./pricing.js");'), /Unguarded history/);
+  assert.throws(() => dependencies(file, 'require("./pricing.js");'), /Outside Lite/);
   assert.throws(() => dependencies(file, conditional.repeat(2)), /Outside Lite/);
 });
 
-test("Lite dependency discovery and source export have no eager product imports", () => {
+test("Dependency discovery and packaging have no eager product imports", () => {
   for (const file of [
     "scripts/release-dependencies.mjs",
     "scripts/native-source-files.mjs",

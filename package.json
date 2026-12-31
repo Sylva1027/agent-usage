@@ -1,25 +1,34 @@
 {
-  "name": "agent-usage-development",
-  "private": true,
+  "name": "agent-usage",
   "edition": "lite",
+  "version": "2.0.1-dev.0",
+  "releaseVersion": "2.0-dev",
+  "private": true,
+  "description": "Agent Usage tracks AI coding usage locally with a rolling 92-day history, weekly drilldowns and manual refresh.",
+  "author": "Sylva1027",
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "agent-usage": "./src/cli.js"
+  },
   "scripts": {
-    "test": "node --test --test-concurrency=1 \"test/lite-*.test.js\"",
-    "test:lite": "npm test",
-    "bench:lite": "node scripts/lite/benchmark.mjs",
+    "test": "node scripts/test.mjs --test-concurrency=2",
     "native:build": "pwsh -NoProfile -File native/windows-source-proof/build.ps1",
     "native:check": "pwsh -NoProfile -File native/windows-source-proof/build.ps1 -Check",
-    "package:lite": "node scripts/package-release.mjs --edition lite",
-    "package:lite:check": "node scripts/check-release.mjs --edition lite",
-    "summary": "node src/cli-lite.js summary",
-    "serve": "node src/cli-lite.js run"
+    "summary": "node src/cli.js summary",
+    "serve": "node src/cli.js run",
+    "package:release": "node scripts/package-release.mjs",
+    "package:check": "node scripts/check-release.mjs",
+    "bench": "node scripts/lite/benchmark.mjs"
   },
   "engines": {
     "node": ">=26.13.0 <27"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sylva1027/agent-usage.git"
+  },
   "devDependencies": {
     "typescript": "5.9.3"
-  },
-  "version": "2.0.0",
-  "releaseVersion": "2.0"
+  }
 }
