@@ -11,7 +11,7 @@ export class UsageStore extends FactStore {
     const resolved = liteStorageOptions(options);
     super(resolved);
     this.storageProfile = resolved;
-    this.rollingRetention = resolved.liteActive;
+    this.rollingRetention = Boolean(resolved.liteActive);
     // Pass the snapshot's window with the private file on every worker start.
     // Closing an idle worker never advances the frozen reader's clock.
     if (!this.rollingRetention && resolved.frozenRetention) this.retention = resolved.frozenRetention;

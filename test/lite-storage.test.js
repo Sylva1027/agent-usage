@@ -224,3 +224,12 @@ test("CLI backup and exchange age a private copy while active archive maintenanc
   await assert.rejects(cli("compact", store.databaseFile, path.join(f.root, "maintenance")), /rolling Agent Usage/);
   assert.deepEqual(await readFile(store.databaseFile), original);
 });
+
+test("an explicit index preserves source discovery options across publication and restart", () => {
+  const config = { databaseFile: path.resolve("custom", "facts.sqlite"), env: {} };
+  const options = liteStorageOptions(config);
+  config.extraOpencodeHomes = [path.resolve("other")];
+  assert.deepEqual(options.extraOpencodeHomes, config.extraOpencodeHomes);
+  assert.equal(JSON.stringify(options), JSON.stringify(config));
+  assert.equal(liteStorageOptions({ ...config, liteActive: true, importContext: {} }).liteActive, false);
+});

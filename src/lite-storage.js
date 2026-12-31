@@ -18,8 +18,11 @@ export function liteStorageOptions(options = {}) {
       !explicitActive &&
       options.liteActive !== true &&
       path.relative(options.databaseFile, active))
-  )
-    return { ...options, liteActive: false };
+  ) {
+    // Explicit non-rolling stores use the caller's source options for both
+    // publication and restart checks. A synthetic key changes the catalog hash.
+    return options.liteActive ? { ...options, liteActive: false } : options;
+  }
   const databaseFile = options.databaseFile || active;
   const standard = !path.relative(databaseFile, active);
   return {
