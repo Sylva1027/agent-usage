@@ -1,3 +1,5 @@
+import { cursorDigest, cannotResume } from "./codex-receipt-index.js";
+import { codexReceiptLedger, compactReceiptEvent } from "./codex-receipts.js";
 import { createHash } from "node:crypto";
 import { opendir, readdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
@@ -20,6 +22,7 @@ import {
   CODEX_JSONL_PROGRESS_ADAPTER,
   CODEX_JSONL_PROGRESS_FORMAT,
   CODEX_RESPONSE_ID_LIMIT,
+  isCodexFactRow,
   isJsonlRecord,
   readCodexJsonlProgressRows,
   SourceProgressUnsupportedError,
@@ -1223,23 +1226,27 @@ export async function discoverUsageSources(options = {}) {
   return sources;
 }
 
-async function walkJsonlFiles(root, files = []) {
-  try {
-    await stat(root);
-  } catch (error) {
-    if (error?.code === "ENOENT") return files;
-    throw error;
-  }
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    const fullPath = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === ".tmp" || entry.name === "node_modules") {
-        continue;
-      }
-      await walkJsonlFiles(fullPath, files);
-    } else if (entry.isFile() && (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst"))) {
-      files.push(fullPath);
+async function walkJsonlFiles(root) {
+  const files = [];
+  const directories = [root];
+  const read = async (directory) => {
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
     }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (entry.name !== ".tmp" && entry.name !== "node_modules") directories.push(path.join(directory, entry.name));
+      } else if (entry.isFile() && (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst"))) {
+        files.push(path.join(directory, entry.name));
+      }
+    }
+  };
+  while (directories.length) {
+    await Promise.all(directories.splice(-8).map(read));
   }
   return files;
 }
@@ -1324,7 +1331,7 @@ export async function resolveRolloutCopies(homePath, paths) {
  * `sessions` and `archived_sessions` (or as a compressed/plain pair in one root).
  */
 export async function discoverSessionFiles(homePath) {
-  const groups = await Promise.all(SESSION_DIRS.map((dir) => walkJsonlFiles(path.join(homePath, dir), [])));
+  const groups = await Promise.all(SESSION_DIRS.map((dir) => walkJsonlFiles(path.join(homePath, dir))));
   const files = groups.flat().sort();
   const key = (file) => (process.platform === "win32" ? file.toLowerCase() : file);
   const paths = new Set(files.map(key));
@@ -1358,9 +1365,8 @@ export async function buildUsageFingerprint(options = {}) {
   }
   const failedHomeIds = new Set((options.failedHomes || []).map((home) => home.id));
 
-  async function addFile(filePath, info = null) {
+  function addFile(filePath, details) {
     try {
-      const details = info || (await stat(filePath));
       fileCount += 1;
       hash.update(`${filePath}\t${details.size}\t${details.mtimeMs}\n`);
       hash.update(
@@ -1373,24 +1379,40 @@ export async function buildUsageFingerprint(options = {}) {
     }
   }
 
+  // Stat independent files concurrently, but hash in discovery order. Keep
+  // failures in the stream at the same position as a successful observation.
+  async function addFiles(files) {
+    for (let start = 0; start < files.length; start += 32) {
+      const batch = files.slice(start, start + 32);
+      const results = await Promise.allSettled(batch.map((file) => stat(file)));
+      for (const [i, result] of results.entries()) {
+        if (result.status === "fulfilled") addFile(batch[i], result.value);
+        else hash.update(`${batch[i]}\t!${result.reason.code || "unreadable"}\n`);
+      }
+    }
+  }
+
   for (const home of homes) {
     hash.update(`${home.id}\t${home.label}\t${home.path}\t${home.kind || ""}\t${home.usageLogPath || ""}\n`);
     if (home.kind === "omp") {
       hash.update(JSON.stringify([ompScanRoots(home), home.excludedScanRoots || [], home.agentPath || ""]));
     }
     if (Array.isArray(options.scannedFiles)) {
-      for (const entry of scannedByHome.get(home.id) || []) await addFile(entry.filePath, entry.info);
+      for (const entry of scannedByHome.get(home.id) || []) {
+        if (entry.info) addFile(entry.filePath, entry.info);
+        else await addFiles([entry.filePath]);
+      }
       if (failedHomeIds.has(home.id)) hash.update("!scan-failed\n");
       continue;
     }
     if (home.kind === "project-log" && home.usageLogPath) {
-      await addFile(home.usageLogPath);
+      await addFiles([home.usageLogPath]);
       continue;
     }
     if (home.kind === "antigravity") {
       const filePath = antigravityAnchor(home.path);
       try {
-        await addFile(filePath, await antigravitySourceStat(filePath));
+        addFile(filePath, await antigravitySourceStat(filePath));
       } catch {
         hash.update("!scan-failed\n");
       }
@@ -1398,7 +1420,7 @@ export async function buildUsageFingerprint(options = {}) {
     }
     if (["zcode", "hermes"].includes(home.kind) && home.usageLogPath) {
       try {
-        await addFile(
+        addFile(
           home.usageLogPath,
           await (home.kind === "hermes" ? hermesSourceStat : zcodeSourceStat)(home.usageLogPath),
         );
@@ -1415,7 +1437,7 @@ export async function buildUsageFingerprint(options = {}) {
         hash.update(`!discover-failed:${error.code || "unreadable"}\n`);
         continue;
       }
-      for (const file of sessionFiles) await addFile(file);
+      await addFiles(sessionFiles);
       continue;
     }
     if (home.kind === "opencode") {
@@ -1429,7 +1451,7 @@ export async function buildUsageFingerprint(options = {}) {
       }
       for (const dbFile of dbFiles) {
         try {
-          await addFile(dbFile, await opencodeSourceStat(dbFile));
+          addFile(dbFile, await opencodeSourceStat(dbFile));
         } catch (error) {
           hash.update(`!discover-failed:${error.code || "unreadable"}\n`);
         }
@@ -1444,7 +1466,7 @@ export async function buildUsageFingerprint(options = {}) {
         hash.update(`!discover-failed:${error.code || "unreadable"}\n`);
         continue;
       }
-      for (const file of sessionFiles) await addFile(file);
+      await addFiles(sessionFiles);
       continue;
     }
     if (home.kind === "workbuddy") {
@@ -1455,12 +1477,12 @@ export async function buildUsageFingerprint(options = {}) {
         hash.update(`!discover-failed:${error.code || "unreadable"}\n`);
         continue;
       }
-      for (const file of sessionFiles) await addFile(file);
+      await addFiles(sessionFiles);
       continue;
     }
     if (home.kind === "omp") {
       try {
-        for (const file of await ompSessionFiles(home)) await addFile(file);
+        await addFiles(await ompSessionFiles(home));
       } catch (error) {
         hash.update(`!discover-failed:${error.code || "unreadable"}\n`);
       }
@@ -1473,7 +1495,7 @@ export async function buildUsageFingerprint(options = {}) {
       hash.update(`!discover-failed:${error.code || "unreadable"}\n`);
       continue;
     }
-    for (const file of files) await addFile(file);
+    await addFiles(files);
   }
   return {
     fingerprint: hash.digest("hex"),
@@ -1543,15 +1565,65 @@ function responseUsageVector(raw) {
     : null;
 }
 
+// A spawned worker's source object can contain arbitrary upstream metadata.
+// The streaming reader only needs its string coercion for classifyChannel.
+// Require an originator so that the raw object cannot be the channel fallback.
+// Reviewer identity comes from the original header, never this projection.
+function codexProgressSource(meta, guardian) {
+  const source = meta.source;
+  if (
+    !isJsonlRecord(source) ||
+    guardian.reviewer ||
+    typeof meta.originator !== "string" ||
+    !meta.originator.trim() ||
+    Object.keys(source).length !== 1 ||
+    !isJsonlRecord(source.subagent) ||
+    Object.keys(source.subagent).length !== 1
+  )
+    return source;
+  const spawn = source.subagent.thread_spawn;
+  if (
+    !isJsonlRecord(spawn) ||
+    !Number.isSafeInteger(spawn.depth) ||
+    spawn.depth < 1 ||
+    typeof spawn.parent_thread_id !== "string" ||
+    !spawn.parent_thread_id.trim() ||
+    spawn.parent_thread_id.length > 1024 ||
+    spawn.parent_thread_id === meta.id
+  )
+    return source;
+  return String(source);
+}
+
+function finishCodexReceipts(ledger, options) {
+  return ledger.finish(options.onCodexReconciliation, (reason, previous) => {
+    const message = "Codex receipt reconciliation reached its resource limit (" + reason + ")";
+    if (options.protectReceipts || (options.resume && previous)) {
+      // Roll back the entire file transaction. Booking a later ordinary
+      // counter without matching it could duplicate an earlier correction.
+      throw Object.assign(new Error(message + ". Previous facts retained, update pending."), {
+        code: "CODEX_RECEIPT_CAPACITY",
+      });
+    }
+    options.onWarning?.(message + ". Only ordinary counter usage is available.");
+  });
+}
+
 function codexResponseModelState(saved = null) {
-  return { seen: [...(saved?.seen || [])], ambiguous: saved?.ambiguous || false, candidate: saved?.candidate || null };
+  return {
+    seen: [...(saved?.seen || [])],
+    ambiguous: saved?.ambiguous || false,
+    candidate: saved?.candidate || null,
+    exhausted: saved?.exhausted === true,
+  };
 }
 
 function readCodexResponseModel(state, payload, threadId, turnId) {
   if (!threadId || !turnId || payload?.thread_id !== threadId || payload.turn_id !== turnId) return;
   const { response_id: id, model } = payload;
   const validId = typeof id === "string" && id.length > 0 && id.length <= 1024;
-  const freshId = validId && !state.seen.includes(id) && state.seen.length < CODEX_RESPONSE_ID_LIMIT;
+  const freshId =
+    validId && !state.exhausted && state.seen.length < CODEX_RESPONSE_ID_LIMIT && !state.seen.includes(id);
   const single = responseUsageVector(payload.usage);
   const watermark = responseUsageVector(payload.thread_token_usage);
   if (
@@ -1602,6 +1674,20 @@ function codexGuardianState(saved = null) {
   };
 }
 
+function inheritedCodexHeader(meta, row, filePath, started) {
+  const id = row.payload?.id;
+  const parent = row.payload?.forked_from_id;
+  const next = typeof parent === "string" && parent.length <= 1024 && parent && parent !== id ? parent : "";
+  if (!started && id && meta.expectedAncestor === id && meta.id !== id) {
+    meta.expectedAncestor = next;
+    return true;
+  }
+  const fileId = fallbackSessionId(filePath);
+  meta.expectedAncestor =
+    !started && typeof id === "string" && id && (fileId === id || fileId.endsWith("-" + id)) ? next : "";
+  return false;
+}
+
 function readCodexGuardianMetadata(state, row) {
   const threadId = row.payload?.id;
   state.threadId = typeof threadId === "string" && threadId.length <= 1024 && threadId.trim() ? threadId : "";
@@ -1609,8 +1695,13 @@ function readCodexGuardianMetadata(state, row) {
   state.reviewTurn = null;
 }
 
-function readCodexGuardianTurnContext(state, turnId) {
+function readCodexGuardianTurnContext(state, turnId, payload) {
   if (state.reviewTurn?.turnId !== turnId) state.reviewTurn = null;
+  if (state.reviewTurn) {
+    // No previous-turn fallback, including after a progress checkpoint.
+    const model = payload?.turn_id === turnId ? payload.model : null;
+    state.reviewTurn.contextModel = typeof model === "string" && model.trim() && model.length <= 1024 ? model : "";
+  }
 }
 
 async function emitCodexGuardianParent(row, guardian, home, meta, quotaSource, resolveRepository, onGuardian) {
@@ -1734,6 +1825,7 @@ export async function parseSessionFile(filePath, home, options = {}) {
   let model = "";
   let firstAt = "";
   let lastAt = "";
+  const ledger = codexReceiptLedger(fallbackSessionId(filePath));
   const counter = codexCounterState(null);
   let responseModel = codexResponseModelState();
   const guardian = codexGuardianState();
@@ -1746,12 +1838,22 @@ export async function parseSessionFile(filePath, home, options = {}) {
 
   // Stream JSONL rows so full-detail reports do not read large session files at once.
   const quotaSourceForRow = createQuotaSourceTracker();
-  for await (const { row, lineNumber } of readJsonlRows(filePath, { withLineNumbers: true })) {
-    const { quotaSource, quotaSourceUntil } = quotaSourceForRow(row);
+  const rows =
+    options.decodedRows ??
+    readJsonlRows(filePath, {
+      withLineNumbers: true,
+      projectCodexHistory: true,
+      onMalformedLine: () => ledger.reject("malformed"),
+    });
+  for await (const { row, lineNumber } of rows) {
     if (row.timestamp) {
       firstAt ||= row.timestamp;
       lastAt = row.timestamp;
     }
+    if (!isCodexFactRow(row)) continue;
+    if (row.type === "session_meta" && inheritedCodexHeader(meta, row, filePath, baselineLoaded)) continue;
+    ledger.observe(row);
+    const { quotaSource, quotaSourceUntil } = quotaSourceForRow(row);
 
     if (row.type === "session_meta") {
       readCodexGuardianMetadata(guardian, row);
@@ -1769,7 +1871,7 @@ export async function parseSessionFile(filePath, home, options = {}) {
       const previousTurn = counter.turnId;
       model = row.payload?.model || model;
       readCodexTurn(counter, row.payload);
-      readCodexGuardianTurnContext(guardian, counter.turnId);
+      readCodexGuardianTurnContext(guardian, counter.turnId, row.payload);
       if (counter.turnId !== previousTurn) responseModel = codexResponseModelState();
       continue;
     }
@@ -1796,7 +1898,16 @@ export async function parseSessionFile(filePath, home, options = {}) {
     }
 
     if (row.type === "token_usage_record") {
-      readCodexResponseModel(responseModel, row.payload, meta.id, counter.turnId);
+      const turn = guardian.reviewer && guardian.reviewTurn;
+      const payload = row.payload;
+      // For a reviewer only, the same turn's context may supply an absent
+      // model. The usual response ID, watermark, booking, and parent checks
+      // still apply. Never replace an explicitly conflicting model.
+      const candidate =
+        turn?.contextModel && turn.turnId === payload?.turn_id && payload.model == null
+          ? { ...payload, model: turn.contextModel }
+          : payload;
+      readCodexResponseModel(responseModel, candidate, meta.id, counter.turnId);
       continue;
     }
 
@@ -1827,6 +1938,7 @@ export async function parseSessionFile(filePath, home, options = {}) {
       baselineLoaded = true;
     }
     const facts = reconcileCodexTokenUsage(counter, row);
+    ledger.post(row, facts);
     const { increment, detailMask, cacheWrite, context, serviceTier } = facts;
     const response = matchCodexResponse(responseModel, row, facts);
     const eventModel = response?.model || model;
@@ -1890,6 +2002,33 @@ export async function parseSessionFile(filePath, home, options = {}) {
     if (child) await options.onGuardian?.(child);
   }
 
+  for (const receipt of finishCodexReceipts(ledger, options)) {
+    const channel = classifyChannel({
+      originator: meta.originator,
+      source: meta.source,
+      homeLabel: home.homeLabel || home.label,
+    });
+    const { timestampMs, usage, project, ...extra } = compactReceiptEvent(
+      receipt,
+      home,
+      meta,
+      channel,
+      await resolveRepository(meta.cwd),
+    );
+    events.push({
+      ...extra,
+      timestamp: new Date(timestampMs).toISOString(),
+      total: usage,
+      id: extra.sourceEventId,
+      cwd: project,
+      source: meta.source,
+      originator: meta.originator,
+      homePath: home.homePath || home.path,
+      conversationName: threadNames.get(meta.id) || "",
+    });
+    addUsage(finalUsage, usage);
+  }
+  if (ledger.hasMarker()) events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   if (!events.length && !rateLimitObservations.length && !hasGuardianParent) {
     return null;
   }
@@ -1937,7 +2076,13 @@ async function* readJsonlRows(
   { withLineNumbers = false, onMalformedLine, projectCodexHistory = false } = {},
 ) {
   let lineNumber = 0;
-  for await (const line of readRolloutLines(filePath, { projectCodexHistory })) {
+  let unterminated = false;
+  for await (const line of readRolloutLines(filePath, {
+    projectCodexHistory,
+    onUnterminated: () => {
+      unterminated = true;
+    },
+  })) {
     lineNumber += 1;
     if (!line.trim()) {
       continue;
@@ -1948,7 +2093,9 @@ async function* readJsonlRows(
     } catch {
       if (filePath.endsWith(".jsonl.zst")) throw new Error(`Invalid compressed rollout JSON at line ${lineNumber}`);
       // Other JSONL readers keep their existing silent-skip behavior.
-      onMalformedLine?.(lineNumber);
+      // On a growing Codex source a fragment can end in the middle of a
+      // UTF-8 sequence. Re-evaluate it when the writer finishes the line.
+      if (!projectCodexHistory || !unterminated) onMalformedLine?.(lineNumber);
     }
   }
 }
@@ -2146,47 +2293,74 @@ async function streamSessionUsageFileEvents(filePath, home, onEvent, options = {
     source: saved?.meta.source || "",
     originator: saved?.meta.originator || "",
     cwd: saved?.meta.cwd || "",
+    expectedAncestor: saved?.meta.expectedAncestor || "",
   };
   let model = saved?.model || "";
   let firstAt = saved?.firstAt || "";
   let lastAt = saved?.lastAt || "";
+  if (resume && (!saved.receipts || resume.receiptDigest !== cursorDigest(resume))) cannotResume();
+  const ledger = codexReceiptLedger(fallbackSessionId(filePath), saved?.receipts, options.receiptCache);
   const counter = codexCounterState(saved);
   let responseModel = codexResponseModelState(saved?.responseModel);
   const guardian = codexGuardianState(saved?.guardian);
   let baselineLoaded = saved?.baselineLoaded || false;
   let checkpointOffset = resume?.offset || 0;
   let checkpointLineNumber = resume?.lineNumber || 0;
-  let consumedUnterminatedRow = false;
+  // Only the store can certify bytes through a final complete JSON object
+  // without LF. Its next append must prove an immediate LF/CRLF boundary.
+  let consumedUnterminatedRow = saved?.awaitingNewline === true;
+  if (consumedUnterminatedRow && (!options.allowPendingNewline || !checkpointLineNumber)) cannotResume();
 
   const quotaSourceForRow = createQuotaSourceTracker(saved?.quota);
   const useProgressReader = !compressed && (hasResume || options.endOffset !== undefined || options.onProgress);
   const rows = useProgressReader
     ? readCodexJsonlProgressRows(filePath, {
         offset: resume?.offset || 0,
-        lineNumber: resume?.lineNumber || 0,
+        lineNumber: checkpointLineNumber - (consumedUnterminatedRow ? 1 : 0),
         endOffset: options.endOffset,
         onSourceBytes: options.onSourceBytes,
       })
-    : readJsonlRows(filePath, { withLineNumbers: true, projectCodexHistory: true });
+    : (options.decodedRows ??
+      readJsonlRows(filePath, {
+        withLineNumbers: true,
+        projectCodexHistory: true,
+        onMalformedLine: () => ledger.reject("malformed"),
+      }));
 
-  for await (const entry of /** @type {AsyncIterable<{ row: any, lineNumber: number, parsed?: boolean, complete?: boolean, offset?: number }>} */ (
+  for await (const entry of /** @type {AsyncIterable<{ row: any, lineNumber: number, parsed?: boolean, unreadable?: boolean, complete?: boolean, separator?: boolean, offset?: number }>} */ (
     rows
   )) {
     const { row, lineNumber } = entry;
     if (useProgressReader) {
+      if (consumedUnterminatedRow && (!entry.complete || !entry.separator)) cannotResume();
       if (entry.complete) {
+        consumedUnterminatedRow = false;
         checkpointOffset = entry.offset;
         checkpointLineNumber = lineNumber;
       } else if (entry.parsed) {
         consumedUnterminatedRow = true;
+        checkpointOffset = entry.offset;
+        checkpointLineNumber = lineNumber;
       }
     }
-    if (entry.parsed === false) continue;
-    const { quotaSource, quotaSourceUntil } = quotaSourceForRow(row);
+    if (entry.parsed === false) {
+      // An incomplete byte fragment is outside checkpointOffset. It will
+      // be read again. A bad complete frame invalidates the proof.
+      if (entry.unreadable && entry.complete !== false) ledger.reject("malformed");
+      continue;
+    }
     if (row.timestamp) {
       firstAt ||= row.timestamp;
       lastAt = row.timestamp;
     }
+    if (!isCodexFactRow(row)) continue;
+    if (row.type === "session_meta") {
+      const inherited = inheritedCodexHeader(meta, row, filePath, baselineLoaded);
+      options.onRelocationHeader?.(row.payload?.id, inherited);
+      if (inherited) continue;
+    }
+    ledger.observe(row);
+    const { quotaSource, quotaSourceUntil } = quotaSourceForRow(row);
 
     if (row.type === "session_meta") {
       readCodexGuardianMetadata(guardian, row);
@@ -2202,7 +2376,7 @@ async function streamSessionUsageFileEvents(filePath, home, onEvent, options = {
       const previousTurn = counter.turnId;
       model = row.payload?.model || model;
       readCodexTurn(counter, row.payload);
-      readCodexGuardianTurnContext(guardian, counter.turnId);
+      readCodexGuardianTurnContext(guardian, counter.turnId, row.payload);
       if (counter.turnId !== previousTurn) responseModel = codexResponseModelState();
       continue;
     }
@@ -2220,7 +2394,16 @@ async function streamSessionUsageFileEvents(filePath, home, onEvent, options = {
     }
 
     if (row.type === "token_usage_record") {
-      readCodexResponseModel(responseModel, row.payload, meta.id, counter.turnId);
+      const turn = guardian.reviewer && guardian.reviewTurn;
+      const payload = row.payload;
+      // For a reviewer only, the same turn's context may supply an absent
+      // model. The usual response ID, watermark, booking, and parent checks
+      // still apply. Never replace an explicitly conflicting model.
+      const candidate =
+        turn?.contextModel && turn.turnId === payload?.turn_id && payload.model == null
+          ? { ...payload, model: turn.contextModel }
+          : payload;
+      readCodexResponseModel(responseModel, candidate, meta.id, counter.turnId);
       continue;
     }
 
@@ -2249,6 +2432,7 @@ async function streamSessionUsageFileEvents(filePath, home, onEvent, options = {
       baselineLoaded = true;
     }
     const facts = reconcileCodexTokenUsage(counter, row);
+    ledger.post(row, facts);
     const { increment, detailMask, cacheWrite, context, serviceTier } = facts;
     const response = matchCodexResponse(responseModel, row, facts);
     const eventModel = response?.model || model;
@@ -2298,32 +2482,52 @@ async function streamSessionUsageFileEvents(filePath, home, onEvent, options = {
     if (child && accepted !== false) await options.onGuardian?.(child);
   }
 
+  for (const receipt of finishCodexReceipts(ledger, options)) {
+    const channel = classifyChannel({
+      originator: meta.originator,
+      source: meta.source,
+      homeLabel: home.homeLabel || home.label,
+    });
+    await onEvent(compactReceiptEvent(receipt, home, meta, channel, await resolveRepository(meta.cwd)));
+  }
+
   if (compressed) {
     await options.onProgress?.(null);
     return;
   }
   if (typeof options.onProgress === "function") {
     let checkpoint = null;
-    if (!consumedUnterminatedRow && responseModel.seen.length < CODEX_RESPONSE_ID_LIMIT) {
+    if (!consumedUnterminatedRow || (options.allowPendingNewline && ledger.verifiedThread())) {
       const candidate = {
         format: CODEX_JSONL_PROGRESS_FORMAT,
         adapter: CODEX_JSONL_PROGRESS_ADAPTER,
         offset: checkpointOffset,
         lineNumber: checkpointLineNumber,
         state: {
-          meta: { ...meta },
+          meta: { ...meta, source: codexProgressSource(meta, guardian) },
           model,
-          responseModel,
+          // A saturated model matcher cannot accept fresh IDs until the turn
+          // changes. The candidate already waiting for a count still matters.
+          responseModel:
+            responseModel.seen.length < CODEX_RESPONSE_ID_LIMIT
+              ? responseModel
+              : {
+                  ...responseModel,
+                  exhausted: true,
+                  seen: responseModel.candidate ? [responseModel.candidate.id] : [],
+                },
           guardian,
           ...counter,
           baselineLoaded,
           firstAt,
           lastAt,
           quota: quotaSourceForRow.snapshot(),
+          receipts: ledger.snapshot(),
+          ...(consumedUnterminatedRow ? { awaitingNewline: true } : {}),
         },
       };
       try {
-        checkpoint = assertCodexJsonlCheckpoint(candidate);
+        checkpoint = assertCodexJsonlCheckpoint({ ...candidate, receiptDigest: cursorDigest(candidate) });
       } catch (error) {
         if (!(error instanceof SourceProgressUnsupportedError)) throw error;
       }
@@ -2467,6 +2671,7 @@ async function parseSessionFileForIndex(
   onWarning,
   onQuotaSource,
   onGuardian,
+  decodedRows,
 ) {
   const events = [];
   await streamSessionUsageFileEvents(filePath, home, (event) => events.push(compactCodexEvent(event, intern)), {
@@ -2476,6 +2681,7 @@ async function parseSessionFileForIndex(
     onWarning,
     onQuotaSource,
     onGuardian,
+    decodedRows,
   });
   return events;
 }
@@ -2781,11 +2987,15 @@ function compactCodexEvent(event, intern) {
     quotaSource: event.quotaSource || "unknown",
     quotaSourceUntil: event.quotaSourceUntil || 0,
     ...(event.guardianAuxiliary ? { guardianAuxiliary: true } : {}),
+    ...(event.compactionReceipt ? { compactionReceipt: true } : {}),
   };
 }
 
 /** @returns {Promise<import("./usage-types.js").UsageReport>} */
-export async function buildUsageReport(options = {}, { createEventDecorator = null } = {}) {
+export async function buildUsageReport(
+  options = {},
+  { createEventDecorator = null, prefetchReportRollouts = null } = {},
+) {
   const warnings = [];
   const homes =
     options.homes || (await discoverUsageSources({ ...options, onWarning: (warning) => warnings.push(warning) }));
@@ -2794,6 +3004,13 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
   const events = [];
   const rateLimitObservations = [];
   const quotaSourceObservations = [];
+  // When the executor supplies the verified event history, the gateway
+  // needs only session metadata and parser warnings from the raw sources.
+  const sessionsOnly = options.sessionMetadataOnly === true;
+  const addSessions = (parsed) => {
+    appendRows(sessions, parsed.sessions);
+    if (!sessionsOnly) appendRows(events, parsed.events);
+  };
 
   for (const home of homes) {
     if (home.kind === "antigravity" && options.skipAntigravityRead) continue;
@@ -2807,15 +3024,13 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
         home.path,
         home,
       );
-      appendRows(sessions, parsed.sessions);
-      appendRows(events, parsed.events);
+      addSessions(parsed);
       continue;
     }
     if (home.kind === "project-log" && home.usageLogPath) {
       try {
         const parsed = await parseProjectUsageLogFile(home.usageLogPath, home, { repositoryResolver });
-        appendRows(sessions, parsed.sessions);
-        appendRows(events, parsed.events);
+        addSessions(parsed);
       } catch (error) {
         warnings.push(`无法解析 ${home.usageLogPath}: ${error.message}`);
       }
@@ -2829,8 +3044,7 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
           repositoryResolver,
           onWarning: (warning) => warnings.push(warning),
         });
-        appendRows(sessions, parsed.sessions);
-        appendRows(events, parsed.events);
+        addSessions(parsed);
       } catch (error) {
         warnings.push(`无法解析 ${dbFile}: ${error.message}`);
       }
@@ -2843,8 +3057,7 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
           repositoryResolver,
           onWarning: (warning) => warnings.push(warning),
         });
-        appendRows(sessions, parsed.sessions);
-        appendRows(events, parsed.events);
+        addSessions(parsed);
       } catch (error) {
         warnings.push(`无法解析 ${home.path}: ${error.message}`);
       }
@@ -2858,8 +3071,7 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
             repositoryResolver,
             onWarning: (warning) => warnings.push(warning),
           });
-          appendRows(sessions, parsed.sessions);
-          appendRows(events, parsed.events);
+          addSessions(parsed);
         } catch (error) {
           warnings.push(`无法解析 ${dbFile}: ${error.message}`);
         }
@@ -2873,8 +3085,7 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
           repositoryResolver,
           onWarning: (warning) => warnings.push(warning),
         });
-        appendRows(sessions, parsed.sessions);
-        appendRows(events, parsed.events);
+        addSessions(parsed);
       } catch (error) {
         warnings.push(`无法解析 ${home.path}: ${error.message}`);
       }
@@ -2890,8 +3101,7 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
           repositoryResolver,
           onWarning: (warning) => warnings.push(warning),
         });
-        appendRows(sessions, parsed.sessions);
-        appendRows(events, parsed.events);
+        addSessions(parsed);
       } catch (error) {
         warnings.push(`无法解析 ${home.path}: ${error.message}`);
       }
@@ -2909,15 +3119,17 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
       continue;
     }
 
+    await using prefetch = await prefetchReportRollouts?.(files);
     for (const file of files) {
       try {
         const stagedGuardian = [];
         const parsed = await parseSessionFile(file, home, {
+          decodedRows: await prefetch?.take(file),
           repositoryResolver,
           threadNames,
           previousCumulativeForSession: (sessionId) => previousBySession.get(sessionId),
           onWarning: (warning) => warnings.push(warning),
-          onQuotaSource: (row) => quotaSourceObservations.push(row),
+          onQuotaSource: sessionsOnly ? null : (row) => quotaSourceObservations.push(row),
           onGuardian: (item, event) => stagedGuardian.push([item, event]),
         });
         if (!parsed) {
@@ -2925,9 +3137,12 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
         }
         for (const [item, event] of stagedGuardian) guardianEvidence.push([item, event, parsed.session]);
         if (parsed.session?.eventCount) sessions.push(parsed.session);
-        appendRows(events, parsed.events);
-        appendRows(rateLimitObservations, parsed.rateLimitObservations);
+        if (!sessionsOnly) {
+          appendRows(events, parsed.events);
+          appendRows(rateLimitObservations, parsed.rateLimitObservations);
+        }
         for (const event of parsed.events) {
+          if ("compactionReceipt" in event && event.compactionReceipt) continue;
           rememberSessionUsage(
             previousBySession,
             event.sessionId,
@@ -2944,6 +3159,9 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
     appendGuardianReportParents(events, sessions, guardianEvidence, warnings);
   }
 
+  sessions.sort((a, b) => Date.parse(a.lastAt) - Date.parse(b.lastAt));
+  if (sessionsOnly)
+    return { generatedAt: new Date().toISOString(), homes, sessions, events: [], rateLimitObservations: [], warnings };
   appendRows(rateLimitObservations, readCodexQuotaObservations({ ...options, homes }));
   const decorateEvent = createEventDecorator?.(homes);
   const quotaEvidence = loadQuotaSourceEvidence(homes, options.quotaSourceEvidenceSnapshot);
@@ -2960,7 +3178,6 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
     if (event.guardianParent) event.quotaSource = guardianParentQuotaSource(event.quotaSource);
   }
   events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  sessions.sort((a, b) => Date.parse(a.lastAt) - Date.parse(b.lastAt));
 
   return {
     generatedAt: new Date().toISOString(),
@@ -2972,7 +3189,10 @@ export async function buildUsageReport(options = {}, { createEventDecorator = nu
   };
 }
 
-export async function buildUsageIndex(options = {}, { createEventDecorator = null } = {}) {
+export async function buildUsageIndex(
+  options = {},
+  { createEventDecorator = null, prefetchReportRollouts = null } = {},
+) {
   const warnings = [];
   const homes =
     options.homes || (await discoverUsageSources({ ...options, onWarning: (warning) => warnings.push(warning) }));
@@ -3080,6 +3300,7 @@ export async function buildUsageIndex(options = {}, { createEventDecorator = nul
       continue;
     }
 
+    await using prefetch = await prefetchReportRollouts?.(files);
     for (const file of files) {
       try {
         const stagedGuardian = [];
@@ -3093,10 +3314,12 @@ export async function buildUsageIndex(options = {}, { createEventDecorator = nul
           (warning) => warnings.push(warning),
           (row) => quotaSourceObservations.push(row),
           (item, event) => stagedGuardian.push([item, event]),
+          await prefetch?.take(file),
         );
         appendRows(guardianEvidence, stagedGuardian);
         appendRows(events, parsed);
         for (const event of parsed) {
+          if ("compactionReceipt" in event && event.compactionReceipt) continue;
           rememberSessionUsage(
             previousBySession,
             interner.values[event.s],
@@ -3127,6 +3350,7 @@ export async function buildUsageIndex(options = {}, { createEventDecorator = nul
         timestampMs: event.t,
         quotaSource: event.quotaSource,
         quotaSourceUntil: event.quotaSourceUntil,
+        compactionReceipt: event.compactionReceipt,
       })),
     ],
     quotaEvidence,

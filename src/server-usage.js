@@ -318,6 +318,7 @@ export function createUsageRoutes(context) {
             quotaSourceEvidenceSnapshot: usageStore.quotaSourceEvidenceSnapshot,
             skipOmpRead: usePublishedHistory,
             skipAntigravityRead: hasAntigravity,
+            sessionMetadataOnly: usePublishedHistory,
           });
           if (usePublishedHistory) {
             const indexedWarnings = (usageStore.warnings || []).filter(
@@ -393,6 +394,10 @@ export function createUsageRoutes(context) {
 
       // 默认聚合入口与 `/api/summary` 共用同一套冻结选择：冻结时 summary、metadata、quota、
       // periodComparison 与 `asOf` **全部**绑定该冻结 store。
+      // A previous acquisition may already have finished observing sources
+      // before this explicit check arrives. Join the next bounded check in
+      // that case. Cached and immutable reads keep the original contract.
+      if (check && !frozen && context.syncPromise) await context.syncPromise;
       const usage = frozen?.status || (await loadUsageStore({ check }));
       const store = frozen?.store || usageStore;
       const asOf = frozen?.asOf || readTime();
@@ -528,6 +533,16 @@ export function createUsageRoutes(context) {
           context.importTask.status = "published";
           context.importTask.finishedAt = Date.now();
         }
+        const version = usageVersion(
+          published.fingerprint,
+          source && (!routes.sameQueryContext || routes.sameQueryContext(responseContext, queryContext))
+            ? resultSource
+            : null,
+          responseContext,
+          asOf,
+          result.summary.range.timeZone,
+        );
+        const updatePending = watch?.pendingAfterPublication || Boolean(context.syncPromise);
         sendDashboard({
           sourceVersion: usage.sourceVersion,
           fingerprint: clientFingerprint(
@@ -536,17 +551,14 @@ export function createUsageRoutes(context) {
             asOf,
             result.summary.range.timeZone,
           ),
-          usageVersion: usageVersion(
-            published.fingerprint,
-            source && (!routes.sameQueryContext || routes.sameQueryContext(responseContext, queryContext))
-              ? resultSource
-              : null,
-            responseContext,
-            asOf,
-            result.summary.range.timeZone,
-          ),
+          usageVersion: version,
+          // Pending input can follow a completed read. Only the executor receipt
+          // ties these samples and the dashboard to the same committed generation.
+          ...(sampleOptions && captured && version && updatePending && result.summary.trendHistory
+            ? { trendHistoryVersion: version }
+            : {}),
           checkedAt: source?.checkedAt || published.checkedAt,
-          updatePending: watch?.pendingAfterPublication || Boolean(context.syncPromise),
+          updatePending,
           snapshotId: requestedSnapshotId || null,
           metadata: { ...result.metadata, imports: await listImportEntries() },
           ...routes.responseFields?.(responseContext),

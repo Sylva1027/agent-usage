@@ -1,4 +1,4 @@
-const FORMAT_VERSION = 3;
+const FORMAT_VERSION = 4;
 const DEFAULT_BATCH_SIZE = 1024;
 const MAX_BATCH_SIZE = 10_000;
 const FORMAT_TABLE = "usage_metadata_format";
@@ -70,7 +70,7 @@ const TABLE_DEFINITIONS = new Map([
       primaryKey: ["singleton"],
     },
   ],
-  [HOMES_TABLE, { columns: ["home_id", "event_count", "session_count"], primaryKey: ["home_id"] }],
+  [HOMES_TABLE, { columns: ["home_id", "event_count", "session_count", "total_tokens"], primaryKey: ["home_id"] }],
   [SESSIONS_TABLE, { columns: ["session_id"], primaryKey: ["session_id"] }],
   [HOME_SESSIONS_TABLE, { columns: ["home_id", "session_id"], primaryKey: ["home_id", "session_id"] }],
   [MODELS_TABLE, { columns: ["channel", "model"], primaryKey: ["channel", "model"] }],
@@ -83,7 +83,7 @@ const TABLE_DEFINITIONS = new Map([
   ],
   [DIRTY_TABLE, { columns: ["singleton"], primaryKey: ["singleton"] }],
 ]);
-const EVENT_COLUMNS = ["id", "timestamp_ms", "session_id", "home_id", "channel", "model"];
+const EVENT_COLUMNS = ["id", "timestamp_ms", "session_id", "home_id", "channel", "model", "total"];
 
 export const USAGE_METADATA_TABLE_NAMES = Object.freeze([
   FORMAT_TABLE,
@@ -193,7 +193,7 @@ function triggerSql(database) {
           `
     AND (OLD.id IS NOT NEW.id OR OLD.timestamp_ms IS NOT NEW.timestamp_ms
       OR OLD.session_id IS NOT NEW.session_id OR OLD.home_id IS NOT NEW.home_id
-      OR OLD.channel IS NOT NEW.channel OR OLD.model IS NOT NEW.model)
+      OR OLD.channel IS NOT NEW.channel OR OLD.model IS NOT NEW.model OR OLD.total IS NOT NEW.total)
   BEGIN`,
         )
       : sql,
@@ -256,7 +256,8 @@ function recreateSchema(database, deferIndex) {
     CREATE TABLE ${HOMES_TABLE} (
       home_id TEXT PRIMARY KEY,
       event_count INTEGER NOT NULL CHECK (event_count >= 0),
-      session_count INTEGER NOT NULL CHECK (session_count >= 0)
+      session_count INTEGER NOT NULL CHECK (session_count >= 0),
+      total_tokens INTEGER NOT NULL
     ) WITHOUT ROWID;
 
     CREATE TABLE ${SESSIONS_TABLE} (
@@ -418,15 +419,16 @@ function applyBatch(database, state, rows) {
   const batch = "FROM events NOT INDEXED WHERE id >= ? AND id <= ?";
   database
     .prepare(
-      `INSERT INTO ${HOMES_TABLE}(home_id, event_count, session_count)
+      `INSERT INTO ${HOMES_TABLE}(home_id, event_count, session_count, total_tokens)
        SELECT home_id, COUNT(*), COUNT(DISTINCT CASE WHEN NOT EXISTS (
          SELECT 1 FROM ${HOME_SESSIONS_TABLE} AS member
          WHERE member.home_id = events.home_id AND member.session_id = events.session_id
-       ) THEN session_id END)
+       ) THEN session_id END), SUM(total)
        ${batch} GROUP BY home_id
        ON CONFLICT(home_id) DO UPDATE SET
          event_count = event_count + excluded.event_count,
-         session_count = session_count + excluded.session_count`,
+         session_count = session_count + excluded.session_count,
+         total_tokens = total_tokens + excluded.total_tokens`,
     )
     .run(firstEventId, lastEventId);
   const newSessions = database
@@ -597,18 +599,102 @@ function observationRowsAt(database, rows, asOfMs, maxTimestampMs) {
   return result;
 }
 
-function publishedMetadataState(database) {
+function publishedMetadataState(database, includeAppend = false) {
+  let state;
+  let revision;
   try {
     if (!schemaIsReady(database) || hasUniqueEventIndex(database)) return null;
-    const state = stateRow(database);
-    return state?.status === "ready" &&
-      Number(state.published_revision) === currentRevision(database) &&
-      !dirty(database)
-      ? state
-      : null;
+    state = stateRow(database);
+    if (state?.status !== "ready" || dirty(database)) return null;
+    revision = currentRevision(database);
   } catch {
     return null;
   }
+  const appended = revision - Number(state.published_revision);
+  if (appended === 0) return state;
+  // Another file in this sync may already have appended facts. Bring a small,
+  // proven append into the projection before retracting the next file, inside
+  // the same write transaction. A revision gap still requires a full rebuild.
+  if (
+    !includeAppend ||
+    !Number.isSafeInteger(appended) ||
+    appended < 0 ||
+    appended > DEFAULT_BATCH_SIZE ||
+    state.target_revision !== state.published_revision
+  )
+    return null;
+  const rows = eventBatch(database, state, appended + 1);
+  if (rows.length !== appended) return null;
+  saveProgress(database, state, applyBatch(database, state, rows), revision, true);
+  return stateRow(database);
+}
+
+// This is the one path where the caller knows the exact set of deleted
+// facts. Use the existing session and observation indexes to retract a
+// bounded source contribution. General SQL edits, concurrent revision gaps,
+// interrupted builds and large rewrites retain the ordinary dirty rebuild.
+export function deleteSourceWithMetadata(database, filePath, removeEvents) {
+  const state = database.isTransaction && publishedMetadataState(database, true);
+  const groups =
+    state &&
+    database
+      .prepare(`SELECT home_id,session_id,channel,model,COUNT(*) n,SUM(total) tokens
+    FROM events WHERE source_path=? GROUP BY home_id,session_id,channel,model LIMIT 513`)
+      .all(filePath);
+  const removed = Number(removeEvents.run(filePath).changes);
+  if (!removed || !state || groups.length > 512 || !dirty(database)) return removed;
+  const revision = currentRevision(database);
+  if (revision !== state.published_revision + removed || groups.reduce((n, row) => n + row.n, 0) !== removed)
+    return removed;
+
+  const dropSession = database.prepare(`DELETE FROM ${HOME_SESSIONS_TABLE} WHERE home_id=? AND session_id=?
+    AND NOT EXISTS(SELECT 1 FROM events WHERE home_id=? AND session_id=?)`);
+  const dropIdentity = database.prepare(`DELETE FROM ${SESSIONS_TABLE} WHERE session_id=json_array(?,?)`);
+  const adjustHome = database.prepare(`UPDATE ${HOMES_TABLE} SET event_count=event_count-?,
+    session_count=session_count-?,total_tokens=total_tokens-? WHERE home_id=?`);
+  const lastSeen = database.prepare(
+    `SELECT MAX(timestamp_ms) AS ms FROM events WHERE home_id=? AND channel=? AND model=?`,
+  );
+  const adjustObservation = database.prepare(`UPDATE ${OBSERVATIONS_TABLE}
+    SET last_seen=? WHERE home_id=? AND channel=? AND model=?`);
+  const dropObservation = database.prepare(
+    `DELETE FROM ${OBSERVATIONS_TABLE} WHERE home_id=? AND channel=? AND model=?`,
+  );
+  const dropModel = database.prepare(`DELETE FROM ${MODELS_TABLE} WHERE channel=? AND model=?
+    AND NOT EXISTS(SELECT 1 FROM ${OBSERVATIONS_TABLE} WHERE channel=? AND model=?)`);
+  let sessions = Number(state.session_count);
+  for (const { home_id: home, session_id: session, channel, model, n, tokens } of groups) {
+    const lost = Number(dropSession.run(home, session, home, session).changes);
+    if (lost) {
+      dropIdentity.run(home, session);
+      sessions--;
+    }
+    adjustHome.run(n, lost, tokens, home);
+    const { ms } = lastSeen.get(home, channel, model);
+    if (ms === null) {
+      dropObservation.run(home, channel, model);
+      dropModel.run(channel, model, channel, model);
+    } else adjustObservation.run(ms, home, channel, model);
+  }
+  database.exec(`DELETE FROM ${HOMES_TABLE} WHERE event_count=0`);
+  const row = database
+    .prepare(`SELECT (SELECT MAX(id) FROM events) AS id,
+    (SELECT MAX(timestamp_ms) FROM events) AS ms`)
+    .get();
+  saveProgress(
+    database,
+    state,
+    {
+      eventCount: state.event_count - removed,
+      sessionCount: sessions,
+      lastEventId: row.id ?? INITIAL_EVENT_ID,
+      maxTimestampMs: row.ms,
+    },
+    revision,
+    true,
+  );
+  database.exec(`DELETE FROM ${DIRTY_TABLE}`);
+  return removed;
 }
 
 /** Read only model names from the caller's fixed read snapshot. */
@@ -631,7 +717,7 @@ export function readStoredModelNames(database) {
  * @returns {{
  *   eventCount: number,
  *   sessionCount: number,
- *   homeRows: Map<string, { event_count: number, session_count: number }>,
+ *   homeRows: Map<string, { event_count: number, session_count: number, total_tokens: number }>,
  *   modelRows: { channel: string, model: string }[],
  *   observationRows: { channel: string, model: string, home_id: string, last_seen: number }[]
  * } | null}
@@ -658,21 +744,24 @@ export function readStoredMetadata(database, asOfMs) {
 
   const homeRows = new Map();
   for (const row of database
-    .prepare(`SELECT home_id, event_count, session_count FROM ${HOMES_TABLE} ORDER BY home_id`)
+    .prepare(`SELECT home_id, event_count, session_count, total_tokens FROM ${HOMES_TABLE} ORDER BY home_id`)
     .all()) {
     const homeEventCount = Number(row.event_count);
     const homeSessionCount = Number(row.session_count);
+    const totalTokens = Number(row.total_tokens);
     if (
       !Number.isSafeInteger(homeEventCount) ||
       homeEventCount < 0 ||
       !Number.isSafeInteger(homeSessionCount) ||
-      homeSessionCount < 0
+      homeSessionCount < 0 ||
+      !Number.isSafeInteger(totalTokens)
     ) {
       return null;
     }
     homeRows.set(String(row.home_id), {
       event_count: homeEventCount,
       session_count: homeSessionCount,
+      total_tokens: totalTokens,
     });
   }
 
