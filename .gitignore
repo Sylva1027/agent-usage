@@ -1,0 +1,10 @@
+/node_modules/
+/output/
+/.tmp/
+/native/windows-source-proof/bin/
+/native/windows-source-proof/target/
+*.sqlite
+*.sqlite-*
+*.log
+.DS_Store
+Thumbs.db
